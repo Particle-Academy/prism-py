@@ -40,9 +40,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+from tests.replay_wire import send
+
 from prism.value_objects import ToolCall, ToolResult
 from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
-from tests.replay_wire import send
 
 DEFAULT_SEED = 99
 DEFAULT_EXAMPLES = 300
@@ -97,7 +98,10 @@ INJECTIONS: list[dict[str, Any]] = [
             {"id": "call_0", "type": "function", "function": {"name": "f", "arguments": '{"i":1}'}}
         ],
     },
-    {"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "f", "input": {"i": 1}}]},
+    {
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "a", "name": "f", "input": {"i": 1}}],
+    },
     {"role": "tool", "tool_call_id": "call_0"},
     {"type": "function_call", "call_id": "a", "name": "f", "arguments": '{"i":1}'},
     {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "i"}]},
@@ -131,14 +135,21 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
     examples = _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES)
     draw = _Draw(seed)
     rnd, pick = draw.rnd, draw.pick
-    stats = dict(sent=0, refused=0, clean_sent=0, stored_malformed_sent=0, stored_malformed_refused=0, injected_refused=0)
+    stats = dict(
+        sent=0,
+        refused=0,
+        clean_sent=0,
+        stored_malformed_sent=0,
+        stored_malformed_refused=0,
+        injected_refused=0,
+    )
     fails: list[str] = []
 
     for i in range(examples):
         clean = rnd() < 0.4
         uid = 0
 
-        def fresh(prefix: str) -> str:
+        def fresh(prefix: str, i: int = i) -> str:
             nonlocal uid
             uid += 1
             return f"{prefix}{i}_{uid}"
@@ -156,7 +167,9 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
             for k in range(1 + int(rnd() * 3)):
                 shape = pick(["resp", "stream", "itemid"])
                 call_id = fresh("fc_" if shape == "resp" else "call_") if clean else pick(POOL)
-                rid: str | None = (fresh("call_") if clean else pick([*POOL, None])) if shape == "resp" else None
+                rid: str | None = (
+                    (fresh("call_") if clean else pick([*POOL, None])) if shape == "resp" else None
+                )
                 if rnd() < 0.2 and calls and not calls[0].malformed:
                     args = calls[0].args
                 else:
@@ -179,23 +192,61 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
             if rnd() < 0.6:
                 if rnd() < 0.5:
                     items.append({"type": "reasoning", "id": f"rs{step}", "summary": []})
-                items.append({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "t"}]})
+                items.append(
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "t"}],
+                    }
+                )
                 for drawn in calls:
                     if not drawn.stored:
                         continue
                     text = "{bad" if drawn.malformed else _text(drawn.args)
                     stored_malformed = stored_malformed or drawn.malformed
                     if drawn.shape == "resp":
-                        items.append({"type": "function_call", "id": drawn.call.id, "call_id": drawn.call.result_id, "name": drawn.name, "arguments": text})
+                        items.append(
+                            {
+                                "type": "function_call",
+                                "id": drawn.call.id,
+                                "call_id": drawn.call.result_id,
+                                "name": drawn.name,
+                                "arguments": text,
+                            }
+                        )
                     elif drawn.shape == "stream":
-                        items.append({"type": "function_call", "id": fresh("fc_") if clean else pick(POOL), "call_id": drawn.call.id, "name": drawn.name, "arguments": text})
+                        items.append(
+                            {
+                                "type": "function_call",
+                                "id": fresh("fc_") if clean else pick(POOL),
+                                "call_id": drawn.call.id,
+                                "name": drawn.name,
+                                "arguments": text,
+                            }
+                        )
                     else:
-                        items.append({"type": "function_call", "id": drawn.call.id, "call_id": drawn.stored_call_id, "name": drawn.name, "arguments": text})
+                        items.append(
+                            {
+                                "type": "function_call",
+                                "id": drawn.call.id,
+                                "call_id": drawn.stored_call_id,
+                                "name": drawn.name,
+                                "arguments": text,
+                            }
+                        )
                 if not clean and rnd() < 0.3:
                     target = pick(calls)
                     bad = rnd() < 0.3
                     stored_malformed = stored_malformed or bad
-                    items.append({"type": "function_call", "id": pick(POOL), "call_id": pick([*POOL, target.call.result_id or target.call.id]), "name": target.name, "arguments": "{bad" if bad else '{"d":1}'})
+                    items.append(
+                        {
+                            "type": "function_call",
+                            "id": pick(POOL),
+                            "call_id": pick([*POOL, target.call.result_id or target.call.id]),
+                            "name": target.name,
+                            "arguments": "{bad" if bad else '{"d":1}',
+                        }
+                    )
                 if rnd() < 0.5:
                     items = draw.shuffle(items)
             additional: dict[str, Any] = {"output_items": items} if items else {}
@@ -208,7 +259,14 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                     if rnd() >= 0.5:
                         continue
                     stored_malformed = stored_malformed or drawn.malformed
-                    blocks.append({"type": "tool_use", "id": drawn.call.id, "name": drawn.name, "input": "{bad" if drawn.malformed else drawn.args})
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": drawn.call.id,
+                            "name": drawn.name,
+                            "input": "{bad" if drawn.malformed else drawn.args,
+                        }
+                    )
                 if not clean and rnd() < 0.5:
                     target = pick(calls)
                     kind = pick(["input", "name", "id", "malformed"])
@@ -216,13 +274,41 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                     if kind == "malformed":
                         stored_malformed = True
                     if kind == "input":
-                        blocks.append({"type": "tool_use", "id": target.call.id, "name": target.name, "input": {"d": 1}})
+                        blocks.append(
+                            {
+                                "type": "tool_use",
+                                "id": target.call.id,
+                                "name": target.name,
+                                "input": {"d": 1},
+                            }
+                        )
                     elif kind == "name":
-                        blocks.append({"type": "tool_use", "id": target.call.id, "name": "other", "input": decoy_input})
+                        blocks.append(
+                            {
+                                "type": "tool_use",
+                                "id": target.call.id,
+                                "name": "other",
+                                "input": decoy_input,
+                            }
+                        )
                     elif kind == "id":
-                        blocks.append({"type": "tool_use", "id": pick([*POOL, fresh("toolu_")]), "name": target.name, "input": decoy_input})
+                        blocks.append(
+                            {
+                                "type": "tool_use",
+                                "id": pick([*POOL, fresh("toolu_")]),
+                                "name": target.name,
+                                "input": decoy_input,
+                            }
+                        )
                     else:
-                        blocks.append({"type": "tool_use", "id": pick([*POOL, target.call.id, fresh("toolu_")]), "name": pick([target.name, "other"]), "input": "{bad"})
+                        blocks.append(
+                            {
+                                "type": "tool_use",
+                                "id": pick([*POOL, target.call.id, fresh("toolu_")]),
+                                "name": pick([target.name, "other"]),
+                                "input": "{bad",
+                            }
+                        )
                 if rnd() < 0.25:
                     blocks.insert(int(rnd() * (len(blocks) + 1)), {"type": "fallback"})
                 if rnd() < 0.5:
@@ -243,14 +329,24 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                 if not clean and rnd() < 0.15:
                     result_id = pick([*POOL, None])
                 truth.append(_Truth(content, drawn.call.id, result_id))
-                results.append(ToolResult(drawn.call.id, drawn.name, drawn.args, content, result_id))
+                results.append(
+                    ToolResult(drawn.call.id, drawn.name, drawn.args, content, result_id)
+                )
             if not clean and rnd() < 0.25:
                 content = f"stray {i}.{step}"
                 stray_target = pick(calls) if rnd() < 0.5 else None
                 tool_call_id = fresh("ghost_") if stray_target is None else stray_target.call.id
                 result_id = pick([*POOL, None, fresh("gr_")])
                 truth.append(_Truth(content, tool_call_id, result_id))
-                results.append(ToolResult(tool_call_id, stray_target.name if stray_target else "f", stray_target.args if stray_target else {}, content, result_id))
+                results.append(
+                    ToolResult(
+                        tool_call_id,
+                        stray_target.name if stray_target else "f",
+                        stray_target.args if stray_target else {},
+                        content,
+                        result_id,
+                    )
+                )
             messages.append(ToolResultMessage(draw.shuffle(results)))
             all_calls.extend(calls)
         messages.append(UserMessage("end"))
@@ -260,11 +356,16 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         def is_call(name: Any, args: str, drawn: _Drawn) -> bool:
             return name == drawn.name and args == _text(drawn.args)
 
-        def named_by(t: _Truth) -> list[_Drawn]:
+        def named_by(t: _Truth, all_calls: list[_Drawn] = all_calls) -> list[_Drawn]:
             named = [d for d in all_calls if d.call.id == t.tool_call_id]
             if t.result_id is None:
                 return named
-            narrowed = [d for d in named if t.result_id in (d.call.result_id, d.call.id, d.stored_call_id if d.stored else None)]
+            narrowed = [
+                d
+                for d in named
+                if t.result_id
+                in (d.call.result_id, d.call.id, d.stored_call_id if d.stored else None)
+            ]
             return narrowed or named
 
         for provider in ("openai", "anthropic"):
@@ -281,7 +382,9 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                 if out.requests > 0:
                     fails.append(f"{at} {provider}: refused after sending")
                 if clean:
-                    fails.append(f"{at} {provider}: a well-formed conversation was refused with {out.refused}")
+                    fails.append(
+                        f"{at} {provider}: a well-formed conversation was refused with {out.refused}"
+                    )
                 continue
             assert out.body is not None
             stats["sent"] += 1
@@ -305,28 +408,38 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                     fails.append(f"{at} openai: two outputs sent under one call_id")
                 for output in outputs:
                     answers = next((t for t in truth if t.content == output["output"]), None)
-                    under = next((item for item in fcalls if item.get("call_id") == output.get("call_id")), None)
+                    under = next(
+                        (item for item in fcalls if item.get("call_id") == output.get("call_id")),
+                        None,
+                    )
                     if answers is None:
                         fails.append(f"{at} openai: an output no result produced")
                         continue
                     named = named_by(answers)
                     if not named:
                         if under is not None:
-                            fails.append(f"{at} openai: {output['output']}, naming no call, sent under {under}")
+                            fails.append(
+                                f"{at} openai: {output['output']}, naming no call, sent under {under}"
+                            )
                         continue
                     if under is None:
                         fails.append(f"{at} openai: {output['output']} sent under no function_call")
                         continue
                     if not any(is_call(under.get("name"), args_of(under), d) for d in named):
-                        fails.append(f"{at} openai: {output['output']} paired with a call its fields do not name {under}")
+                        fails.append(
+                            f"{at} openai: {output['output']} paired with a call its fields do not name {under}"
+                        )
                 for drawn in all_calls:
                     if not any(is_call(item.get("name"), args_of(item), drawn) for item in fcalls):
                         fails.append(f"{at} openai: a call was dropped")
                 for item in fcalls:
                     if args_of(item) == "{}" and not any(
-                        o.get("call_id") == item.get("call_id") and wire.index(o) > wire.index(item) for o in outputs
+                        o.get("call_id") == item.get("call_id") and wire.index(o) > wire.index(item)
+                        for o in outputs
                     ):
-                        fails.append(f"{at} openai: {item} sent with {{}} though no output answers it")
+                        fails.append(
+                            f"{at} openai: {item} sent with {{}} though no output answers it"
+                        )
                 for t in truth:
                     if not any(o["output"] == t.content for o in outputs):
                         fails.append(f"{at} openai: a result was dropped")
@@ -351,26 +464,39 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                         fails.append(f"{at} anthropic: a tool_result no result produced")
                         continue
                     if result["tool_use_id"] != answers.tool_call_id:
-                        fails.append(f"{at} anthropic: {result['content']} sent under another id than it names")
+                        fails.append(
+                            f"{at} anthropic: {result['content']} sent under another id than it names"
+                        )
                         continue
                     named = [d for d in all_calls if d.call.id == answers.tool_call_id]
                     if not named:
                         continue
                     use = next((b for b in uses if b.get("id") == result["tool_use_id"]), None)
-                    if use is None or not any(is_call(use.get("name"), _text(use.get("input")), d) for d in named):
-                        fails.append(f"{at} anthropic: {result['content']} paired with {use}, not a call with the id it names")
+                    if use is None or not any(
+                        is_call(use.get("name"), _text(use.get("input")), d) for d in named
+                    ):
+                        fails.append(
+                            f"{at} anthropic: {result['content']} paired with {use}, not a call with the id it names"
+                        )
                 for drawn in all_calls:
-                    if not any(b.get("id") == drawn.call.id and is_call(b.get("name"), _text(b.get("input")), drawn) for b in uses):
+                    if not any(
+                        b.get("id") == drawn.call.id
+                        and is_call(b.get("name"), _text(b.get("input")), drawn)
+                        for b in uses
+                    ):
                         fails.append(f"{at} anthropic: a call was dropped")
                 for t in truth:
                     if not any(r["content"] == t.content for r in tool_results):
                         fails.append(f"{at} anthropic: a result was dropped")
                 for use in uses:
                     if _text(use.get("input")) == "{}" and not any(
-                        r.get("tool_use_id") == use.get("id") and blocks_sent.index(r) > blocks_sent.index(use)
+                        r.get("tool_use_id") == use.get("id")
+                        and blocks_sent.index(r) > blocks_sent.index(use)
                         for r in tool_results
                     ):
-                        fails.append(f"{at} anthropic: {use} sent with {{}} though no tool_result answers it")
+                        fails.append(
+                            f"{at} anthropic: {use} sent with {{}} though no tool_result answers it"
+                        )
 
     assert fails[:10] == []
     if examples >= DEFAULT_EXAMPLES:
@@ -390,12 +516,22 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
     turn_ids = ["call_0", "call_1", "call_2", ""]
     result_ids: list[str | None] = [None, None, "r_0", "r_1", "call_0", "call_1", ""]
     fails: list[str] = []
-    stats = dict(sent=0, refused=0, malformed_answered_sent=0, repeated_in_turn_sent=0, ambiguous_malformed_refused=0, result_ids_sent=0, injected_refused=0)
+    stats = dict(
+        sent=0,
+        refused=0,
+        malformed_answered_sent=0,
+        repeated_in_turn_sent=0,
+        ambiguous_malformed_refused=0,
+        result_ids_sent=0,
+        injected_refused=0,
+    )
 
     for i in range(examples):
         messages: list[Message] = [UserMessage("q")]
         turns: list[dict[str, list[tuple[str, ...]]]] = []
-        must_refuse = injected = ambiguous_malformed = malformed_answered = repeated_in_turn = has_result_ids = False
+        must_refuse = injected = ambiguous_malformed = malformed_answered = repeated_in_turn = (
+            has_result_ids
+        ) = False
         for step in range(1 + int(rnd() * 3)):
             count = 1 + int(rnd() * 3)
             if rnd() < 0.3:
@@ -415,7 +551,9 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 call_result_id = result_ids[int(rnd() * len(result_ids))]
                 if call_result_id is not None:
                     has_result_ids = True
-                calls.append(ToolCall(call_id, name, "{bad" if malformed else args, call_result_id or None))
+                calls.append(
+                    ToolCall(call_id, name, "{bad" if malformed else args, call_result_id or None)
+                )
                 answered = rnd() < 0.85
                 drawn.append((call_id, malformed, answered))
                 turn["calls"].append((call_id, name, _text({} if malformed else args)))
@@ -424,7 +562,11 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                     result_id = result_ids[int(rnd() * len(result_ids))]
                     if result_id is not None:
                         has_result_ids = True
-                    results.append(ToolResult(call_id, name, {} if malformed else args, content, result_id or None))
+                    results.append(
+                        ToolResult(
+                            call_id, name, {} if malformed else args, content, result_id or None
+                        )
+                    )
                     turn["results"].append((call_id, content))
             for call_id, malformed, _ in drawn:
                 if not malformed:
@@ -442,7 +584,11 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 messages.append(ToolResultMessage(draw.shuffle(results)))
             inject = rnd() < 0.05
             injected = injected or inject
-            messages.append(UserMessage(f"q{step}", [], dict(INJECTIONS[int(rnd() * len(INJECTIONS))]) if inject else {}))
+            messages.append(
+                UserMessage(
+                    f"q{step}", [], dict(INJECTIONS[int(rnd() * len(INJECTIONS))]) if inject else {}
+                )
+            )
             turns.append(turn)
 
         at = f"turn-by-turn conversation {i} (replay: PRISM_WIRE_PROPERTY_SEED={seed} PRISM_WIRE_PROPERTY_EXAMPLES={i + 1})"
@@ -452,14 +598,18 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 if out.refused == "reserved_message_attribute" and out.requests == 0:
                     stats["injected_refused"] += 1
                 else:
-                    fails.append(f"{at} {provider}: attributes rewriting a message were not refused")
+                    fails.append(
+                        f"{at} {provider}: attributes rewriting a message were not refused"
+                    )
                 continue
             if out.refused is not None:
                 stats["refused"] += 1
                 if out.requests > 0:
                     fails.append(f"{at} {provider}: refused after sending")
                 if not must_refuse or out.refused != "malformed_tool_call_arguments":
-                    fails.append(f"{at} {provider}: refused with {out.refused}, though every malformed call is answered on the wire")
+                    fails.append(
+                        f"{at} {provider}: refused with {out.refused}, though every malformed call is answered on the wire"
+                    )
                 elif ambiguous_malformed:
                     stats["ambiguous_malformed_refused"] += 1
                 continue
@@ -472,20 +622,32 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
             if has_result_ids:
                 stats["result_ids_sent"] += 1
             if must_refuse:
-                fails.append(f"{at} {provider}: sent although a malformed call the wire does not show answered is in it")
+                fails.append(
+                    f"{at} {provider}: sent although a malformed call the wire does not show answered is in it"
+                )
                 continue
             sent_turns: list[dict[str, list[tuple[str, ...]]]] = []
             for message in out.body["messages"]:
-                if message.get("role") == "assistant" and isinstance(message.get("tool_calls"), list):
-                    sent_turns.append({
-                        "calls": [
-                            (str(c["id"]), str(c["function"]["name"]), _text(json.loads(str(c["function"]["arguments"]))))
-                            for c in message["tool_calls"]
-                        ],
-                        "results": [],
-                    })
+                if message.get("role") == "assistant" and isinstance(
+                    message.get("tool_calls"), list
+                ):
+                    sent_turns.append(
+                        {
+                            "calls": [
+                                (
+                                    str(c["id"]),
+                                    str(c["function"]["name"]),
+                                    _text(json.loads(str(c["function"]["arguments"]))),
+                                )
+                                for c in message["tool_calls"]
+                            ],
+                            "results": [],
+                        }
+                    )
                 elif message.get("role") == "tool" and sent_turns:
-                    sent_turns[-1]["results"].append((str(message["tool_call_id"]), str(message["content"])))
+                    sent_turns[-1]["results"].append(
+                        (str(message["tool_call_id"]), str(message["content"]))
+                    )
             if len(sent_turns) != len(turns):
                 fails.append(f"{at} {provider}: {len(sent_turns)} turns sent for {len(turns)}")
                 continue
@@ -493,7 +655,9 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 got = sent_turns[index]
                 for part in ("calls", "results"):
                     if sorted(got[part]) != sorted(turn[part]):
-                        fails.append(f"{at} {provider}: turn {index} {part} {sorted(got[part])}, expected {sorted(turn[part])}")
+                        fails.append(
+                            f"{at} {provider}: turn {index} {part} {sorted(got[part])}, expected {sorted(turn[part])}"
+                        )
 
     assert fails[:10] == []
     if examples >= DEFAULT_EXAMPLES:

@@ -28,6 +28,7 @@ import json
 from typing import Any
 
 import pytest
+from tests.replay_wire import ENTRIES, ROUTES, send, wire_messages
 
 from prism.value_objects import ToolCall, ToolResult
 from prism.value_objects.messages import (
@@ -37,7 +38,6 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
-from tests.replay_wire import ENTRIES, ROUTES, send, wire_messages
 
 HIGH = "\ud800"
 LOW = "\udc00"
@@ -56,11 +56,15 @@ def _turn(
     ]
 
 
-def _call(call_id: Any = "call_1", args: Any = None, result_id: Any = None, name: str = "f") -> ToolCall:
+def _call(
+    call_id: Any = "call_1", args: Any = None, result_id: Any = None, name: str = "f"
+) -> ToolCall:
     return ToolCall(call_id, name, {"q": 1} if args is None else args, result_id)
 
 
-def _result(call_id: Any = "call_1", result_id: Any = None, content: str = "r", name: str = "f") -> ToolResult:
+def _result(
+    call_id: Any = "call_1", result_id: Any = None, content: str = "r", name: str = "f"
+) -> ToolResult:
     return ToolResult(call_id, name, {"q": 1}, content, result_id)
 
 
@@ -102,7 +106,9 @@ INVALID_IDS: list[tuple[str, list[Message]]] = [
 
 @pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize(("label", "messages"), INVALID_IDS, ids=[label for label, _ in INVALID_IDS])
+@pytest.mark.parametrize(
+    ("label", "messages"), INVALID_IDS, ids=[label for label, _ in INVALID_IDS]
+)
 def test_an_id_that_is_not_well_formed_text_is_refused(
     route: str, entry: str, label: str, messages: list[Message]
 ) -> None:
@@ -144,8 +150,8 @@ RESERVED_KEYS = [
     "output",
     "Role",
     "ROLE",
-    "TOOL_CALLſ",  # long s: NFKC reads it as s
-    "Ｒｏｌｅ",  # fullwidth Role
+    "TOOL_CALL" + chr(0x17F),  # long s: NFKC reads it as s
+    "".join(chr(0xFEE0 + ord(c)) for c in "Role"),  # fullwidth Role
     "Tool_Use_Id",
 ]
 
@@ -194,7 +200,7 @@ def test_an_attribute_setting_no_structural_field_is_still_sent(
 ) -> None:
     outcome = send(route, [UserMessage("hi", [], attributes)])
     assert outcome.body is not None
-    user = [m for m in wire_messages(route, outcome.body) if m.get("role") == "user"][0]
+    user = next(m for m in wire_messages(route, outcome.body) if m.get("role") == "user")
     if route == "chat_completions":
         # Chat Completions never sends a user message's attributes.
         assert set(user) == {"role", "content"}
@@ -362,7 +368,9 @@ def test_openai_a_call_without_a_result_id_goes_out_under_its_own_id_and_no_item
 
 
 def test_openai_a_call_with_a_result_id_keeps_its_item_id() -> None:
-    outcome = send("openai", _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")]))
+    outcome = send(
+        "openai", _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")])
+    )
     (call,) = _openai_items(outcome, "function_call")
     (output,) = _openai_items(outcome, "function_call_output")
     assert (call["id"], call["call_id"], output["call_id"]) == ("fc_1", "call_1", "call_1")
@@ -395,7 +403,10 @@ UNRESOLVED: list[tuple[str, list[Message]]] = [
             [_result("a"), _result("b")],
         ),
     ),
-    ("a results-only result with no result id", [UserMessage("q"), ToolResultMessage([_result("x")])]),
+    (
+        "a results-only result with no result id",
+        [UserMessage("q"), ToolResultMessage([_result("x")])],
+    ),
 ]
 
 
@@ -419,16 +430,48 @@ def test_openai_a_results_only_request_passes_a_result_id_through() -> None:
     ("label", "item"),
     [
         ("absent call_id", {"type": "function_call", "id": "fc_1", "name": "f", "arguments": "{}"}),
-        ("null call_id", {"type": "function_call", "id": "fc_1", "call_id": None, "name": "f", "arguments": "{}"}),
-        ("numeric call_id", {"type": "function_call", "id": "fc_1", "call_id": 3, "name": "f", "arguments": "{}"}),
-        ("surrogate call_id", {"type": "function_call", "id": "fc_1", "call_id": "c" + HIGH, "name": "f", "arguments": "{}"}),
-        ("surrogate item id", {"type": "function_call", "id": "fc" + LOW, "call_id": "c", "name": "f", "arguments": "{}"}),
+        (
+            "null call_id",
+            {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": None,
+                "name": "f",
+                "arguments": "{}",
+            },
+        ),
+        (
+            "numeric call_id",
+            {"type": "function_call", "id": "fc_1", "call_id": 3, "name": "f", "arguments": "{}"},
+        ),
+        (
+            "surrogate call_id",
+            {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "c" + HIGH,
+                "name": "f",
+                "arguments": "{}",
+            },
+        ),
+        (
+            "surrogate item id",
+            {
+                "type": "function_call",
+                "id": "fc" + LOW,
+                "call_id": "c",
+                "name": "f",
+                "arguments": "{}",
+            },
+        ),
     ],
 )
 def test_openai_a_stored_function_call_whose_ids_cannot_be_sent_is_refused(
     label: str, item: dict[str, Any]
 ) -> None:
-    messages = _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]})
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
     _refused(send("openai", messages), "invalid_tool_call_id")
 
 
@@ -449,9 +492,11 @@ def test_anthropic_a_stored_tool_use_whose_id_cannot_be_sent_is_refused(block_id
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_anthropic_a_call_missing_from_stored_blocks_is_appended(entry: str) -> None:
     stored = {"content_blocks": [{"type": "text", "text": "Let me look."}]}
-    outcome = send("anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], stored), entry=entry)
+    outcome = send(
+        "anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], stored), entry=entry
+    )
     assert outcome.body is not None
-    assistant = [m for m in outcome.body["messages"] if m["role"] == "assistant"][0]
+    assistant = next(m for m in outcome.body["messages"] if m["role"] == "assistant")
     assert assistant["content"] == [
         {"type": "text", "text": "Let me look."},
         {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {"q": 1}},
@@ -462,12 +507,18 @@ def test_anthropic_a_stored_tool_use_holding_the_call_is_sent_once() -> None:
     stored = {
         "content_blocks": [
             {"type": "text", "text": "t"},
-            {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {"q": 1}, "cache_control": {"type": "ephemeral"}},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "f",
+                "input": {"q": 1},
+                "cache_control": {"type": "ephemeral"},
+            },
         ]
     }
     outcome = send("anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], stored))
     assert outcome.body is not None
-    assistant = [m for m in outcome.body["messages"] if m["role"] == "assistant"][0]
+    assistant = next(m for m in outcome.body["messages"] if m["role"] == "assistant")
     assert assistant["content"] == stored["content_blocks"]
 
 
@@ -475,31 +526,56 @@ def test_anthropic_a_stored_tool_use_holding_the_call_is_sent_once() -> None:
 def test_openai_a_call_missing_from_stored_items_is_appended(entry: str) -> None:
     stored = {
         "output_items": [
-            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "t"}]}
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "t"}],
+            }
         ]
     }
     messages = _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], stored)
     outcome = send("openai", messages, entry=entry)
     (call,) = _openai_items(outcome, "function_call")
-    assert (call["call_id"], call["name"], json.loads(call["arguments"])) == ("call_1", "f", {"q": 1})
+    assert (call["call_id"], call["name"], json.loads(call["arguments"])) == (
+        "call_1",
+        "f",
+        {"q": 1},
+    )
 
 
 def test_openai_a_stored_function_call_holding_the_call_is_sent_once_as_stored() -> None:
-    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "f", "arguments": '{"q":1}', "status": "completed"}
-    messages = _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]})
+    item = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "f",
+        "arguments": '{"q":1}',
+        "status": "completed",
+    }
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
     outcome = send("openai", messages)
     assert _openai_items(outcome, "function_call") == [item]
 
 
 def test_anthropic_a_stored_malformed_tool_use_nothing_answers_is_refused() -> None:
-    stored = {"content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]}
+    stored = {
+        "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
+    }
     messages = [UserMessage("q"), AssistantMessage("", [], stored), UserMessage("x")]
     _refused(send("anthropic", messages), "malformed_tool_call_arguments")
 
 
 def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input() -> None:
-    stored = {"content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]}
-    messages = [UserMessage("q"), AssistantMessage("", [], stored), ToolResultMessage([_result("toolu_x")])]
+    stored = {
+        "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
+    }
+    messages = [
+        UserMessage("q"),
+        AssistantMessage("", [], stored),
+        ToolResultMessage([_result("toolu_x")]),
+    ]
     outcome = send("anthropic", messages)
     assert outcome.body is not None
     (use,) = [b for b in _blocks(outcome.body) if b["type"] == "tool_use"]
@@ -507,8 +583,18 @@ def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input
 
 
 def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() -> None:
-    item = {"type": "function_call", "id": "fc_x", "call_id": "call_x", "name": "f", "arguments": "{bad"}
-    messages = [UserMessage("q"), AssistantMessage("", [], {"output_items": [item]}), UserMessage("x")]
+    item = {
+        "type": "function_call",
+        "id": "fc_x",
+        "call_id": "call_x",
+        "name": "f",
+        "arguments": "{bad",
+    }
+    messages = [
+        UserMessage("q"),
+        AssistantMessage("", [], {"output_items": [item]}),
+        UserMessage("x"),
+    ]
     _refused(send("openai", messages), "malformed_tool_call_arguments")
 
 
@@ -518,9 +604,12 @@ def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() ->
 
 AMBIGUOUS_BLOCKS: list[tuple[str, dict[str, Any]]] = [
     ("keys folding alike", {"type": "text", "text": "a", "TEXT": "b"}),
-    ("a shadow id", {"type": "tool_use", "id": "toolu_1", "ID": "toolu_2", "name": "f", "input": {"q": 1}}),
+    (
+        "a shadow id",
+        {"type": "tool_use", "id": "toolu_1", "ID": "toolu_2", "name": "f", "input": {"q": 1}},
+    ),
     ("a shadow type", {"Type": "tool_use", "type": "text", "text": "t"}),
-    ("a kelvin-sign key", {"type": "text", "text": "a", "Key": 1, "key": 2}),
+    ("a kelvin-sign key", {"type": "text", "text": "a", chr(0x212A) + "ey": 1, "key": 2}),
     ("a missing type", {"text": "t"}),
     ("a numeric type", {"type": 1, "text": "t"}),
     ("a numeric-string type", {"type": "1", "text": "t"}),
@@ -535,9 +624,17 @@ AMBIGUOUS_BLOCKS: list[tuple[str, dict[str, Any]]] = [
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
-@pytest.mark.parametrize(("label", "block"), AMBIGUOUS_BLOCKS, ids=[label for label, _ in AMBIGUOUS_BLOCKS])
-def test_anthropic_ambiguous_stored_blocks_are_refused(entry: str, label: str, block: dict[str, Any]) -> None:
-    messages = _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": [{"type": "text", "text": "t"}, block]})
+@pytest.mark.parametrize(
+    ("label", "block"), AMBIGUOUS_BLOCKS, ids=[label for label, _ in AMBIGUOUS_BLOCKS]
+)
+def test_anthropic_ambiguous_stored_blocks_are_refused(
+    entry: str, label: str, block: dict[str, Any]
+) -> None:
+    messages = _turn(
+        [_call("toolu_1")],
+        [_result("toolu_1")],
+        {"content_blocks": [{"type": "text", "text": "t"}, block]},
+    )
     _refused(send("anthropic", messages, entry=entry), "unreplayable_stored_content")
 
 
@@ -557,9 +654,22 @@ def test_anthropic_thinking_blocks_hold_only_thinking(block: Any) -> None:
 
 
 AMBIGUOUS_ITEMS: list[tuple[str, dict[str, Any]]] = [
-    ("a shadow call_id", {"type": "function_call", "id": "fc_1", "call_id": "call_1", "CALL_ID": "call_2", "name": "f", "arguments": '{"q":1}'}),
+    (
+        "a shadow call_id",
+        {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "CALL_ID": "call_2",
+            "name": "f",
+            "arguments": '{"q":1}',
+        },
+    ),
     ("keys folding alike", {"type": "reasoning", "id": "rs_1", "summary": [], "Summary": []}),
-    ("a user role", {"type": "message", "role": "user", "content": [{"type": "output_text", "text": "t"}]}),
+    (
+        "a user role",
+        {"type": "message", "role": "user", "content": [{"type": "output_text", "text": "t"}]},
+    ),
     ("a system role", {"type": "message", "role": "system", "content": []}),
     ("a padded role", {"type": "message", "role": "assistant ", "content": []}),
     ("a null role", {"type": "message", "role": None, "content": []}),
@@ -567,9 +677,15 @@ AMBIGUOUS_ITEMS: list[tuple[str, dict[str, Any]]] = [
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
-@pytest.mark.parametrize(("label", "item"), AMBIGUOUS_ITEMS, ids=[label for label, _ in AMBIGUOUS_ITEMS])
-def test_openai_ambiguous_stored_items_are_refused(entry: str, label: str, item: dict[str, Any]) -> None:
-    messages = _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]})
+@pytest.mark.parametrize(
+    ("label", "item"), AMBIGUOUS_ITEMS, ids=[label for label, _ in AMBIGUOUS_ITEMS]
+)
+def test_openai_ambiguous_stored_items_are_refused(
+    entry: str, label: str, item: dict[str, Any]
+) -> None:
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
     _refused(send("openai", messages, entry=entry), "unreplayable_stored_content")
 
 
@@ -578,7 +694,10 @@ def test_openai_stored_items_of_other_types_are_dropped_unchecked() -> None:
         {"type": "web_search_call", "ID": "x", "id": "y"},
         {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "t"}]},
     ]
-    outcome = send("openai", [UserMessage("q"), AssistantMessage("t", [], {"output_items": items}), UserMessage("x")])
+    outcome = send(
+        "openai",
+        [UserMessage("q"), AssistantMessage("t", [], {"output_items": items}), UserMessage("x")],
+    )
     assert outcome.body is not None
     assert [item.get("type") for item in outcome.body["input"]] == [None, "message", None]
 
@@ -587,13 +706,26 @@ def test_anthropic_legitimate_stored_replay_goes_out_unchanged() -> None:
     blocks = [
         {"type": "thinking", "thinking": "Thinking.", "signature": "sig"},
         {"type": "text", "text": "Searching."},
-        {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "q"}},
+        {
+            "type": "server_tool_use",
+            "id": "srvtoolu_1",
+            "name": "web_search",
+            "input": {"query": "q"},
+        },
         {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
-        {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {"q": 1}, "cache_control": {"type": "ephemeral"}},
+        {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "f",
+            "input": {"q": 1},
+            "cache_control": {"type": "ephemeral"},
+        },
     ]
-    outcome = send("anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": blocks}))
+    outcome = send(
+        "anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": blocks})
+    )
     assert outcome.body is not None
-    assistant = [m for m in outcome.body["messages"] if m["role"] == "assistant"][0]
+    assistant = next(m for m in outcome.body["messages"] if m["role"] == "assistant")
     assert assistant["content"] == blocks
 
 
@@ -602,18 +734,168 @@ def test_anthropic_thinking_blocks_with_a_signature_go_out_unchanged() -> None:
         {"type": "thinking", "thinking": "t", "signature": "s"},
         {"type": "redacted_thinking", "data": "d"},
     ]
-    outcome = send("anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], {"thinking_blocks": thinking}))
+    outcome = send(
+        "anthropic", _turn([_call("toolu_1")], [_result("toolu_1")], {"thinking_blocks": thinking})
+    )
     assert outcome.body is not None
-    assistant = [m for m in outcome.body["messages"] if m["role"] == "assistant"][0]
+    assistant = next(m for m in outcome.body["messages"] if m["role"] == "assistant")
     assert assistant["content"][:2] == thinking
 
 
 def test_openai_legitimate_stored_items_go_out_unchanged() -> None:
     items = [
         {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "e"},
-        {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "f", "arguments": '{"q":1}', "status": "completed"},
+        {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "f",
+            "arguments": '{"q":1}',
+            "status": "completed",
+        },
     ]
-    messages = _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": items})
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": items}
+    )
     outcome = send("openai", messages)
     assert outcome.body is not None
     assert outcome.body["input"][1:3] == items
+
+
+# ---------------------------------------------------------------------------
+# each layer on its own: through the public API the two below mask each other
+# ---------------------------------------------------------------------------
+
+SHADOW_ONLY_BLOCKS: list[dict[str, Any]] = [
+    {"type": "text", "text": "t", "CONTENT": "x"},
+    {"type": "text", "text": "t", "Name": "x"},
+    {"type": "text", "text": "t", "TOOL_USE_ID": "toolu_1"},
+]
+
+
+@pytest.mark.parametrize("block", SHADOW_ONLY_BLOCKS)
+def test_anthropic_a_key_reading_as_a_structural_key_is_refused_alone(
+    block: dict[str, Any],
+) -> None:
+    messages = _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": [block]})
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
+
+
+def test_openai_a_key_reading_as_a_structural_key_is_refused_alone() -> None:
+    item = {"type": "reasoning", "ID": "rs_1", "summary": []}
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
+    _refused(send("openai", messages), "unreplayable_stored_content")
+
+
+def _id_keyed_mapper(tool_role: str) -> Any:
+    """A chat-completions mapper whose tool messages carry ``tool_role``."""
+    from prism.providers.mistral.maps import _map_message
+
+    def mapper(message: Message) -> list[dict[str, Any]]:
+        mapped = _map_message(message)
+        return [
+            {**item, "role": tool_role} if item.get("role") == "tool" else item for item in mapped
+        ]
+
+    return mapper
+
+
+def test_the_built_request_check_sends_a_stand_in_a_tool_message_answers() -> None:
+    from prism.providers.replay_guards import build_id_keyed_messages
+
+    built = build_id_keyed_messages(
+        _turn([_call("call_1", "{bad")], [_result("call_1")]), [], _id_keyed_mapper("tool")
+    )
+    assert json.loads(built[1]["tool_calls"][0]["function"]["arguments"]) == {}
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "system"])
+def test_the_built_request_check_refuses_when_no_tool_message_answers_on_the_wire(
+    role: str,
+) -> None:
+    # The conversation answers the call; the request BUILT does not.
+    from prism.errors import PrismError
+    from prism.providers.replay_guards import build_id_keyed_messages
+
+    with pytest.raises(PrismError) as raised:
+        build_id_keyed_messages(
+            _turn([_call("call_1", "{bad")], [_result("call_1")]), [], _id_keyed_mapper(role)
+        )
+    assert raised.value.code == "malformed_tool_call_arguments"
+
+
+def test_the_built_request_check_refuses_a_stand_in_its_message_holds_twice() -> None:
+    from prism.errors import PrismError
+    from prism.providers.mistral.maps import _map_message
+    from prism.providers.replay_guards import build_id_keyed_messages
+
+    def doubled(message: Message) -> list[dict[str, Any]]:
+        mapped = _map_message(message)
+        if mapped and isinstance(mapped[0].get("tool_calls"), list):
+            mapped[0]["tool_calls"] = [*mapped[0]["tool_calls"], dict(mapped[0]["tool_calls"][0])]
+        return mapped
+
+    with pytest.raises(PrismError) as raised:
+        build_id_keyed_messages(_turn([_call("call_1", "{bad")], [_result("call_1")]), [], doubled)
+    assert raised.value.code == "malformed_tool_call_arguments"
+
+
+def _answered(messages: list[Message]) -> list[Any]:
+    """The arguments each call is sent with once ``replayable_messages`` has run."""
+    from prism.value_objects.replayable_messages import replayable_messages
+
+    return [
+        call.arguments
+        for message in replayable_messages(messages)
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+
+
+def test_replayable_a_result_before_its_call_answers_nothing() -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        ToolResultMessage([_result("call_1")]),
+        AssistantMessage("", [_call("call_1", "{bad")]),
+    ]
+    assert _answered(messages) == ["{bad"]
+
+
+def test_replayable_a_result_answers_only_the_nearest_turn_holding_its_id() -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", [_call("call_0", "{bad")]),
+        AssistantMessage("", [_call("call_0", "{worse")]),
+        ToolResultMessage([_result("call_0")]),
+    ]
+    assert _answered(messages) == ["{bad", {}]
+
+
+def test_replayable_a_result_naming_an_id_two_calls_of_its_turn_share_answers_neither() -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", [_call("call_0", "{bad"), _call("call_0", "{worse")]),
+        ToolResultMessage([_result("call_0")]),
+    ]
+    assert _answered(messages) == ["{bad", "{worse"]
+
+
+def test_replayable_a_result_id_decides_nothing() -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", [_call("call_0", "{bad", "r_1")]),
+        ToolResultMessage([_result("call_0", "r_other")]),
+    ]
+    assert _answered(messages) == [{}]
+
+
+def test_replayable_a_result_does_not_reach_past_a_nearer_turn_sharing_its_id() -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", [_call("call_0", "{bad")]),
+        AssistantMessage("", [_call("call_0", {"q": 1}), _call("call_0", {"q": 2})]),
+        ToolResultMessage([_result("call_0")]),
+    ]
+    assert _answered(messages) == ["{bad", {"q": 1}, {"q": 2}]
