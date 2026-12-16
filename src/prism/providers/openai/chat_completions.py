@@ -392,12 +392,18 @@ def map_chat_tool_calls(calls: Any) -> list[ToolCall]:
 
 
 def chat_usage(usage: Any) -> Usage:
-    """Cached prompt tokens are SUBTRACTED from the prompt count and reported apart."""
+    """Cache reads and writes are SUBTRACTED from the prompt count and reported apart.
+
+    ``cache_write_tokens`` is null when the server does not report it.
+    """
     cached = _int(data_get(usage, "prompt_tokens_details.cached_tokens"))
+    written_raw = data_get(usage, "prompt_tokens_details.cache_write_tokens")
+    written = _int(written_raw) if written_raw is not None else None
 
     return Usage(
-        prompt_tokens=max(0, _int(data_get(usage, "prompt_tokens")) - cached),
+        prompt_tokens=max(0, _int(data_get(usage, "prompt_tokens")) - cached - (written or 0)),
         completion_tokens=_int(data_get(usage, "completion_tokens")),
+        cache_write_input_tokens=written,
         cache_read_input_tokens=cached or None,
     )
 

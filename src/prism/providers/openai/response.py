@@ -106,14 +106,20 @@ def _build_step(
 
 def _build_usage(data: Mapping[str, Any]) -> Usage:
     cached = data_get(data, "usage.input_tokens_details.cached_tokens")
+    written = data_get(data, "usage.input_tokens_details.cache_write_tokens")
+    # A count, or nothing: a non-integer is not subtracted from anything.
+    if not isinstance(written, int) or isinstance(written, bool):
+        written = None
 
     return Usage(
-        # Cached tokens are SUBTRACTED from the prompt count and reported
-        # separately. Passing input_tokens straight through double-counts the
-        # cache on every prompt-cached request.
-        prompt_tokens=data_get(data, "usage.input_tokens", 0) - (cached or 0),
+        # Cache reads AND cache writes are SUBTRACTED from the prompt count and
+        # reported separately, as the reference does: OpenAI's input_tokens
+        # includes both. Passing it straight through double-counts the cache.
+        prompt_tokens=max(
+            0, data_get(data, "usage.input_tokens", 0) - (cached or 0) - (written or 0)
+        ),
         completion_tokens=data_get(data, "usage.output_tokens", 0),
-        cache_write_input_tokens=None,
+        cache_write_input_tokens=written,
         cache_read_input_tokens=cached,
         thought_tokens=data_get(data, "usage.output_tokens_details.reasoning_tokens"),
     )

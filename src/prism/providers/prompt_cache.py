@@ -22,7 +22,7 @@ __all__ = [
     "openai_prompt_cache",
 ]
 
-#: OpenAI documents a key of at most 64 characters.
+#: OpenAI documents a key of at most 64 characters; the reference holds Mistral to it too.
 PROMPT_CACHE_KEY_MAX = 64
 
 #: OpenAI's ``prompt_cache_retention`` values.
@@ -57,6 +57,6 @@ def openai_prompt_cache(request: Any) -> dict[str, Any]:
 
 
 def mistral_prompt_cache(request: Any) -> dict[str, Any]:
-    """``prompt_cache_key``, when it is set. Mistral documents no length limit."""
-    key = _key(request, None)
+    """``prompt_cache_key``, when it is set: 1..64 characters, as the reference checks it."""
+    key = _key(request, PROMPT_CACHE_KEY_MAX)
     return {} if key is None else {"prompt_cache_key": key}

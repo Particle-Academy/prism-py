@@ -254,17 +254,18 @@ def _five_marked_turns(*, explicit: int) -> list[Any]:
     return history
 
 
-def test_over_budget_drops_the_derived_mark_then_the_automatic_one() -> None:
+def test_over_budget_drops_the_automatic_mark_then_the_last_derived_one() -> None:
     body = _send(
         lambda r: r.with_messages(_five_marked_turns(explicit=3)).with_provider_options(
             {"cache_control": {"type": "ephemeral"}}
         )
     )
 
-    # Three explicit + one derived + one automatic = five. The derived goes.
+    # Shapes row 3. Three explicit + one derived + one automatic = five: the
+    # automatic mark goes first, and the derived one stays.
     assert len(_marks(body)) == 4
-    assert body["cache_control"] == {"type": "ephemeral"}
-    assert "cache_control" not in body["messages"][-1]["content"][-1]
+    assert "cache_control" not in body
+    assert body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     _assert_anthropic_would_accept(body)
 
     body = _send(
@@ -273,7 +274,7 @@ def test_over_budget_drops_the_derived_mark_then_the_automatic_one() -> None:
         )
     )
 
-    # Four explicit: the derived and the automatic both go; the caller's stay.
+    # Four explicit: the automatic and then the derived go; the caller's stay.
     assert "cache_control" not in body
     assert len(_marks(body)) == 4
     _assert_anthropic_would_accept(body)
@@ -462,7 +463,7 @@ def test_a_system_message_followed_by_an_assistant_turn_is_sent() -> None:
     ],
 )
 def test_an_illegal_system_placement_is_refused_before_sending(messages: list[Any]) -> None:
-    _refused(lambda r: r.with_messages(messages), "system_message_placement")
+    _refused(lambda r: r.with_messages(messages), "misplaced_system_message")
 
 
 def test_an_empty_assistant_turn_left_out_is_judged_as_sent() -> None:
@@ -472,7 +473,7 @@ def test_an_empty_assistant_turn_left_out_is_judged_as_sent() -> None:
         lambda r: r.with_messages(
             [UserMessage("q1"), SystemMessage("ctx"), AssistantMessage(""), UserMessage("q2")]
         ),
-        "system_message_placement",
+        "misplaced_system_message",
     )
 
 
@@ -494,14 +495,129 @@ def test_the_capability_answer_matches_what_is_sent() -> None:
     assert provider.accepts_system_messages_in_conversation("CLAUDE-SONNET-5-5") is False
 
 
-def test_a_marked_system_message_in_place_carries_its_mark() -> None:
-    body = _send(
+def test_a_system_message_in_place_with_an_explicit_mark_is_refused() -> None:
+    # Shapes row 14.
+    _refused(
         lambda r: r.with_messages(
             [UserMessage("q"), SystemMessage("ctx").with_provider_options(_mark())]
+        ),
+        "invalid_cache_control",
+    )
+
+
+def test_a_hint_on_a_system_message_in_place_never_marks_it() -> None:
+    body = _send(
+        lambda r: r.with_messages(
+            [
+                UserMessage("q").with_cache_hint(CacheStability.STABLE),
+                SystemMessage("ctx").with_cache_hint(CacheStability.STABLE),
+            ]
         )
     )
 
-    assert body["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in body["messages"][1]["content"][0]
+    # The stable user turn before it takes the derived mark instead.
+    assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_a_volatile_system_message_in_place_ends_the_stable_prefix() -> None:
+    body = _send(
+        lambda r: r.with_messages(
+            [
+                UserMessage("q1"),
+                SystemMessage("ctx").with_cache_hint(CacheStability.VOLATILE),
+                AssistantMessage("a"),
+                UserMessage("q2").with_cache_hint(CacheStability.STABLE),
+            ]
+        )
+    )
+
+    assert _marks(body) == []
+
+
+def test_clear_at_is_sent_with_its_beta() -> None:
+    transport = RecordingTransport()
+    Prism.text().using(
+        "anthropic", SUPPORTS_SYSTEM, {"transport": transport, "beta_features": "other-beta"}
+    ).with_messages(
+        [
+            UserMessage("q"),
+            SystemMessage("ctx").with_provider_options({"clearAt": "next_user_message"}),
+        ]
+    ).as_text()
+
+    assert transport.sent is not None and transport.sent.body is not None
+    body = json.loads(transport.sent.body.decode("utf-8"))
+    assert body["messages"][-1]["clear_at"] == "next_user_message"
+    assert transport.sent.headers["anthropic-beta"] == (
+        "other-beta,mid-conversation-system-clear-at-2026-08-21"
+    )
+
+
+def test_no_clear_at_leaves_the_configured_beta_untouched() -> None:
+    transport = RecordingTransport()
+    Prism.text().using(
+        "anthropic", SUPPORTS_SYSTEM, {"transport": transport, "beta_features": "a, b"}
+    ).with_messages([UserMessage("q"), SystemMessage("ctx")]).as_text()
+
+    assert transport.sent is not None
+    assert transport.sent.headers["anthropic-beta"] == "a, b"
+
+
+@pytest.mark.parametrize("value", ["next_turn", "", "NEXT_USER_MESSAGE", True])
+def test_clear_at_with_another_value_is_refused(value: Any) -> None:
+    # Shapes row 15.
+    _refused(
+        lambda r: r.with_messages(
+            [UserMessage("q"), SystemMessage("ctx").with_provider_options({"clearAt": value})]
+        ),
+        "unsupported_provider_action",
+    )
+
+
+def test_an_empty_system_message_in_place_is_refused() -> None:
+    _refused(
+        lambda r: r.with_messages([UserMessage("q"), SystemMessage("")]),
+        "misplaced_system_message",
+    )
+
+
+def test_a_system_message_after_server_tool_use_is_sent() -> None:
+    stored = [
+        {"type": "text", "text": "searching"},
+        {"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {"q": "x"}},
+    ]
+    body = _send(
+        lambda r: r.with_messages(
+            [
+                UserMessage("q"),
+                AssistantMessage("", additional_content={"content_blocks": stored}),
+                SystemMessage("ctx"),
+            ]
+        )
+    )
+
+    assert body["messages"][-1]["role"] == "system"
+
+
+@pytest.mark.parametrize(
+    ("model", "accepted"),
+    [
+        ("claude-opus-5-5-20261201", True),
+        ("claude-sonnet-5-5-20261201", True),
+        ("claude-sonnet-5-20261201", False),
+        ("claude-sonnet-5", False),
+        ("claude-opus-5-5-2026120", False),
+        ("claude-opus-5-5-202612011", False),
+        ("claude-opus-5-5-latest", False),
+        ("anthropic.claude-opus-5-5", False),
+    ],
+)
+def test_the_allowlist_takes_a_date_suffix_and_nothing_else(model: str, accepted: bool) -> None:
+    from prism.providers.anthropic.provider import Anthropic
+
+    provider = Anthropic(api_key="k", transport=RecordingTransport())
+    assert provider.accepts_system_messages_in_conversation(model) is accepted
 
 
 # -- system messages smuggled through other fields --------------------------
@@ -559,3 +675,85 @@ def test_a_stored_message_cannot_name_a_system_role_through_replayed_content() -
     )
 
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
+
+
+# -- the proposed parity rows (G-391.2 core shapes, section 9) -------------
+
+
+def test_row_1_five_explicit_message_marks_are_refused() -> None:
+    history: list[Any] = []
+    for i in range(5):
+        history.extend([UserMessage(f"u{i}").with_provider_options(_mark()), AssistantMessage("a")])
+    _refused(lambda r: r.with_messages(history[:-1]), "cache_breakpoint_conflict")
+
+
+def test_row_2_four_explicit_and_one_derived_drops_the_derived() -> None:
+    history: list[Any] = []
+    for i in range(4):
+        history.extend([UserMessage(f"u{i}").with_provider_options(_mark()), AssistantMessage("a")])
+    history.append(UserMessage("settled").with_cache_hint(CacheStability.STABLE))
+
+    body = _send(lambda r: r.with_messages(history))
+
+    assert len(_marks(body)) == 4
+    assert "cache_control" not in body["messages"][-1]["content"][-1]
+
+
+@pytest.mark.parametrize(
+    ("ttl", "wire"), [("3600", "1h"), ("1h", "1h"), ("300", None), ("5m", None)]
+)
+def test_row_16_a_hint_ttl_is_normalised(ttl: str, wire: str | None) -> None:
+    body = _send(
+        lambda r: r.with_messages(
+            [UserMessage("settled").with_cache_hint(CacheStability.STABLE, ttl)]
+        )
+    )
+
+    expected = {"type": "ephemeral", **({"ttl": wire} if wire else {})}
+    assert body["messages"][0]["content"][0]["cache_control"] == expected
+
+
+def test_an_explicit_cache_ttl_is_passed_through_as_written() -> None:
+    body = _send(lambda r: r.with_messages([UserMessage("x").with_provider_options(_mark("1h"))]))
+
+    assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_row_19_no_derived_tag_reaches_the_body() -> None:
+    from prism.providers.anthropic.cache import DerivedMark
+    from prism.providers.anthropic.request_body import build_request_body
+    from prism.text.request import Request
+
+    request = Request(
+        model=SUPPORTS_SYSTEM,
+        system_prompts=[SystemMessage("s").with_cache_hint(CacheStability.STABLE)],
+        messages=[UserMessage("u").with_cache_hint(CacheStability.STABLE)],
+    )
+    body = build_request_body(request)
+
+    def walk(value: Any) -> Iterator[Any]:
+        yield value
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from walk(item)
+
+    assert len(_marks(body)) == 2
+    assert not any(isinstance(value, DerivedMark) for value in walk(body))
+
+
+def test_every_drop_is_logged_with_kind_location_and_rule(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger="prism"):
+        _send(
+            lambda r: r.with_messages(_five_marked_turns(explicit=4)).with_provider_options(
+                {"cache_control": {"type": "ephemeral"}}
+            )
+        )
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == [
+        "Anthropic cache breakpoint dropped: kind=automatic location=cache_control rule=breakpoint_limit",
+        "Anthropic cache breakpoint dropped: kind=derived location=messages.10.content.0 rule=breakpoint_limit",
+    ]

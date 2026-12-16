@@ -54,7 +54,7 @@ class ErrorCode(str, Enum):
     #: The caller's own cache breakpoints break the provider's limit or ordering (G-391.2).
     CACHE_BREAKPOINT_CONFLICT = "cache_breakpoint_conflict"
     #: A system message in the message list where the provider refuses one (G-391.2).
-    SYSTEM_MESSAGE_PLACEMENT = "system_message_placement"
+    MISPLACED_SYSTEM_MESSAGE = "misplaced_system_message"
     #: A user message's additional attributes set a field that decides its role or content.
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
     #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).

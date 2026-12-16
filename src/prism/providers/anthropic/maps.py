@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -13,6 +14,7 @@ from prism.providers.anthropic.cache import (
     UNCACHEABLE_TYPES,
     DerivedMark,
     cache_control_from,
+    hint_ttl,
     with_cache_control,
 )
 from prism.providers.anthropic.replay import replay_content_blocks
@@ -63,11 +65,11 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
 
 #: Models that take a ``role: "system"`` message inside ``messages``.
 #:
-#: Exact ids only, so an unlisted model is answered "no" and the request is
-#: refused locally rather than sent to come back as a 400 (``role 'system' is
-#: not supported on this model``). Claude Sonnet 5 is left out: the provider's
-#: documentation omits it. Older models that take it are left out as well:
-#: they are retired here.
+#: These ids, optionally followed by a ``-YYYYMMDD`` date, as in the reference.
+#: Anything else is answered "no" and the request is refused locally rather than
+#: sent to come back as a 400 (``role 'system' is not supported on this
+#: model``). Claude Sonnet 5 is left out: the provider's documentation omits it.
+#: Older models that take it are left out as well: they are retired here.
 SYSTEM_IN_CONVERSATION_MODELS = frozenset(
     {
         "claude-opus-5",
@@ -84,9 +86,21 @@ SYSTEM_IN_CONVERSATION_MODELS = frozenset(
 )
 
 
+_DATED = re.compile(r"(?P<model>[a-z0-9-]+?)(?:-[0-9]{8})?", re.ASCII)
+
+#: The beta that lets a system message in the list clear itself.
+CLEAR_AT_BETA = "mid-conversation-system-clear-at-2026-08-21"
+
+
 def accepts_system_messages_in_conversation(model: str) -> bool:
     """Whether ``model`` takes a system message inside the message list."""
-    return isinstance(model, str) and model in SYSTEM_IN_CONVERSATION_MODELS
+    if not isinstance(model, str):
+        return False
+    match = _DATED.fullmatch(model)
+    return match is not None and (
+        model in SYSTEM_IN_CONVERSATION_MODELS
+        or match.group("model") in SYSTEM_IN_CONVERSATION_MODELS
+    )
 
 
 def _system_text(message: SystemMessage) -> str:
@@ -115,8 +129,10 @@ def _derived_index(messages: Sequence[Message]) -> int | None:
 
 
 def _derived_mark(message: Message) -> DerivedMark:
-    ttl = getattr(message, "cache_ttl", None)
-    return DerivedMark(where_not_null({"type": "ephemeral", "ttl": ttl}))
+    """The mark a cache hint derives. Its TTL is normalised: none up to 300s, else ``1h``."""
+    return DerivedMark(
+        where_not_null({"type": "ephemeral", "ttl": hint_ttl(getattr(message, "cache_ttl", None))})
+    )
 
 
 def map_system(system_prompts: Sequence[SystemMessage]) -> str | list[dict[str, Any]] | None:
@@ -179,7 +195,14 @@ def map_messages(
     breakpoint is DERIVED from cache hints. These are merged, not skipped when
     another is present. The limit of four is settled on the whole body later.
 
-    :raises PrismError: ``unknown_message_type``, ``system_message_placement``,
+    A system message in the list carries no cache mark: an explicit
+    ``cacheType`` on one is refused, and a cache hint on one takes part in the
+    stability walk (a volatile one ends the stable prefix) without a mark ever
+    being placed on it. Its ``clearAt`` provider option, ``next_user_message``
+    only, is sent as ``clear_at``.
+
+    :raises PrismError: ``unknown_message_type``, ``misplaced_system_message``,
+        ``invalid_cache_control``, ``unsupported_provider_action``,
         ``reserved_message_attribute``
     """
     items: list[dict[str, Any]] = []
@@ -203,11 +226,7 @@ def map_messages(
                     "a system message in the message list; this model takes it only as a "
                     "system prompt"
                 )
-            text = _system_text(message)
-            if not text:
-                raise _placement("a system message in the message list must not be empty")
-            content = with_cache_control([{"type": "text", "text": text}], mark)
-            items.append({"role": "system", "content": content})
+            items.append(_system_item(message, mark))
         elif isinstance(message, UserMessage):
             refuse_reserved_attributes(message.additional_attributes)
             items.append(
@@ -236,7 +255,12 @@ def map_messages(
         stability = getattr(message, "cache_stability", None)
         if stability is CacheStability.VOLATILE:
             volatile_seen = True
-        elif stability is CacheStability.STABLE and not volatile_seen and items:
+        elif (
+            stability is CacheStability.STABLE
+            and not volatile_seen
+            and items
+            and not isinstance(message, SystemMessage)
+        ):
             after = (len(items), len(items[-1]["content"]))
             if after != before:
                 derived = (len(items) - 1, after[1] - 1, message)
@@ -256,7 +280,50 @@ _MARKABLE = (UserMessage, AssistantMessage, ToolResultMessage, SystemMessage)
 
 
 def _placement(detail: str) -> PrismError:
-    return PrismError(ErrorCode.SYSTEM_MESSAGE_PLACEMENT, f"Anthropic refuses this: {detail}.")
+    return PrismError(ErrorCode.MISPLACED_SYSTEM_MESSAGE, f"Anthropic refuses this: {detail}.")
+
+
+def _system_item(message: SystemMessage, mark: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A mid-conversation system turn: text only, never marked, optionally turn-scoped."""
+    text = _system_text(message)
+    if not text:
+        raise _placement("a system message in the message list must not be empty")
+    if mark is not None:
+        # The reference refuses it. A clear_at message with a mark is a 400, and
+        # the breakpoint belongs on the user turn before it.
+        raise PrismError(
+            ErrorCode.INVALID_CACHE_CONTROL,
+            "A system message in the message list cannot carry a cacheType mark; put the "
+            "mark on the user message before it.",
+        )
+    item: dict[str, Any] = {"role": "system", "content": [{"type": "text", "text": text}]}
+    clear_at = message.provider_option("clearAt")
+    if clear_at is not None:
+        if clear_at != "next_user_message":
+            raise PrismError.unsupported_provider_action(
+                "A clearAt other than next_user_message", "Anthropic"
+            )
+        item["clear_at"] = clear_at
+    return item
+
+
+def needs_clear_at_beta(body: Mapping[str, Any]) -> bool:
+    """Whether the built body sends a system message that clears itself."""
+    return any(
+        isinstance(item, Mapping) and item.get("role") == "system" and "clear_at" in item
+        for item in body.get("messages") or []
+    )
+
+
+def _ends_in_server_tool_use(item: Mapping[str, Any]) -> bool:
+    content = item.get("content")
+    return (
+        item.get("role") == "assistant"
+        and isinstance(content, list)
+        and bool(content)
+        and isinstance(content[-1], Mapping)
+        and content[-1].get("type") == "server_tool_use"
+    )
 
 
 def _check_system_placement(items: Sequence[Mapping[str, Any]]) -> None:
@@ -269,8 +336,14 @@ def _check_system_placement(items: Sequence[Mapping[str, Any]]) -> None:
     for index, item in enumerate(items):
         if item.get("role") != "system":
             continue
-        if index == 0 or items[index - 1].get("role") != "user":
-            raise _placement("a system message in the message list must follow a user turn")
+        previous = items[index - 1] if index > 0 else None
+        if previous is None or (
+            previous.get("role") != "user" and not _ends_in_server_tool_use(previous)
+        ):
+            raise _placement(
+                "a system message in the message list must follow a user turn, or an "
+                "assistant turn ending in server tool use"
+            )
         if index + 1 < len(items) and items[index + 1].get("role") != "assistant":
             raise _placement(
                 "a system message in the message list must be last, or be followed by an "
