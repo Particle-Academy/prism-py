@@ -6,6 +6,7 @@ from typing import Any
 
 from prism._php import where_not_null
 from prism.providers.mistral.maps import map_messages, map_tool_choice, map_tools
+from prism.providers.prompt_cache import mistral_prompt_cache
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 
@@ -40,6 +41,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
                 "tool_choice": map_tool_choice(request.tool_choice) if tools else None,
             }
         ),
+        **mistral_prompt_cache(request),
     }
 
 
@@ -81,6 +83,7 @@ def build_structured_body(request: StructuredRequest) -> dict[str, Any]:
                 "reasoning_effort": request.provider_options.get("reasoning_effort"),
             }
         ),
+        **mistral_prompt_cache(request),
     }
 
 

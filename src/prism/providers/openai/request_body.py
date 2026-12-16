@@ -6,6 +6,7 @@ from typing import Any
 
 from prism._php import is_truthy, where_not_null
 from prism.providers.openai.maps import map_messages, map_tool_choice, map_tools
+from prism.providers.prompt_cache import openai_prompt_cache
 from prism.text.request import Request
 
 __all__ = ["build_request_body", "build_tools"]
@@ -73,5 +74,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
     }
 
     body.update(where_not_null(optional))
+    # Prefix-cache routing (G-391.2). Checked before sending; absent when unset.
+    body.update(openai_prompt_cache(request))
 
     return body

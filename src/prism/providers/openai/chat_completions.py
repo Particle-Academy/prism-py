@@ -31,6 +31,7 @@ from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
 from prism.providers.openai.response import validate_response_body
+from prism.providers.prompt_cache import openai_prompt_cache
 from prism.providers.support import data_uri
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
@@ -82,7 +83,7 @@ def build_chat_request_body(request: Request) -> dict[str, Any]:
             "tool_choice": map_chat_tool_choice(request.tool_choice),
             "verbosity": request.provider_option("text_verbosity"),
         }
-    )
+    ) | openai_prompt_cache(request)
 
 
 def build_chat_structured_body(request: StructuredRequest) -> dict[str, Any]:
@@ -105,6 +106,7 @@ def build_chat_structured_body(request: StructuredRequest) -> dict[str, Any]:
                 "verbosity": request.provider_option("text_verbosity"),
             }
         ),
+        **openai_prompt_cache(request),
     }
 
 
@@ -127,6 +129,7 @@ def build_chat_stream_body(request: Request) -> dict[str, Any]:
                 "tool_choice": map_chat_tool_choice(request.tool_choice),
             }
         ),
+        **openai_prompt_cache(request),
     }
 
 
