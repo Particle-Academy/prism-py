@@ -508,7 +508,7 @@ def test_a_marked_system_message_in_place_carries_its_mark() -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["role", "Role", "ROLE", "ｒｏｌｅ", "content", "type", "tool_use_id"]
+    "key", ["role", "Role", "ROLE", "\uff52\uff4f\uff4c\uff45", "content", "type", "tool_use_id"]
 )
 def test_user_attributes_cannot_turn_a_user_turn_into_a_system_turn(key: str) -> None:
     _refused(
