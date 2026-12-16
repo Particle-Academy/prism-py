@@ -29,6 +29,7 @@ from prism import canonical
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
+from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
 from prism.providers.openai.response import validate_response_body
 from prism.providers.support import data_uri
 from prism.structured.request import StructuredRequest
@@ -165,6 +166,7 @@ def map_chat_messages(
     call a later result answered is sent with no arguments if its own could not
     be parsed, and one nobody answered still fails when it is mapped.
     """
+    refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
     for message in [*system_prompts, *replayable_messages(messages)]:
@@ -192,7 +194,12 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
     A document, audio or video part is REFUSED. The reference's chat map drops
     them without a word, which answers a question about an attachment as if
     there were none; failing names what was not sent.
+
+    Chat completions does not send a user message's additional attributes, and
+    still refuses reserved ones, as prism-ts does, so a request is refused or
+    accepted the same way whichever API format carries it.
     """
+    refuse_reserved_attributes(message.additional_attributes)
     if message.documents() or message.audios() or message.videos():
         raise PrismError.unsupported_media(
             "OpenAI chat completions", "message part", "text and images only"

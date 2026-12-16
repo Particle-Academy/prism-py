@@ -18,6 +18,7 @@ from prism.http import (
     UrllibStreamTransport,
     UrllibTransport,
 )
+from prism.providers.anthropic.maps import accepts_system_messages_in_conversation
 from prism.providers.anthropic.rate_limits import parse_rate_limits
 from prism.providers.anthropic.request_body import build_request_body, build_structured_body
 from prism.providers.anthropic.response import parse_text_response
@@ -92,6 +93,14 @@ class Anthropic(Provider):
         self.timeout = timeout
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
+
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Only the models that take a mid-conversation ``role: "system"`` turn.
+
+        Even then it goes only after a user turn, last or followed by an
+        assistant turn; anywhere else the request is refused before sending.
+        """
+        return accepts_system_messages_in_conversation(model)
 
     def text(self, request: Request) -> Response:
         return self._send(request, build_request_body(request, self.default_thinking_budget))

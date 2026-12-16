@@ -7,9 +7,16 @@ from typing import Any
 
 from prism import canonical
 from prism._php import data_get, where_not_null
-from prism.enums import FinishReason, ToolChoice
-from prism.errors import PrismError
+from prism.enums import CacheStability, FinishReason, ToolChoice
+from prism.errors import ErrorCode, PrismError
+from prism.providers.anthropic.cache import (
+    UNCACHEABLE_TYPES,
+    DerivedMark,
+    cache_control_from,
+    with_cache_control,
+)
 from prism.providers.anthropic.replay import replay_content_blocks
+from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
 from prism.tool import Tool
 from prism.value_objects import ToolCall
 from prism.value_objects.media_file import Document, Image
@@ -23,6 +30,8 @@ from prism.value_objects.messages import (
 from prism.value_objects.replayable_messages import replayable_messages
 
 __all__ = [
+    "SYSTEM_IN_CONVERSATION_MODELS",
+    "accepts_system_messages_in_conversation",
     "map_finish_reason",
     "map_messages",
     "map_system",
@@ -52,19 +61,100 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
     return _FINISH_REASONS.get(data_get(data, "stop_reason", ""), FinishReason.UNKNOWN)
 
 
-def map_system(system_prompts: Sequence[SystemMessage]) -> str | None:
+#: Models that take a ``role: "system"`` message inside ``messages``.
+#:
+#: Exact ids only, so an unlisted model is answered "no" and the request is
+#: refused locally rather than sent to come back as a 400 (``role 'system' is
+#: not supported on this model``). Claude Sonnet 5 is left out: the provider's
+#: documentation omits it. Older models that take it are left out as well:
+#: they are retired here.
+SYSTEM_IN_CONVERSATION_MODELS = frozenset(
+    {
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+        "claude-mythos-5",
+        "claude-mythos-5-1",
+        "claude-mythos-5-2",
+    }
+)
+
+
+def accepts_system_messages_in_conversation(model: str) -> bool:
+    """Whether ``model`` takes a system message inside the message list."""
+    return isinstance(model, str) and model in SYSTEM_IN_CONVERSATION_MODELS
+
+
+def _system_text(message: SystemMessage) -> str:
+    """A system message's text. Anything else is refused, never sent as given."""
+    if not isinstance(message.content, str):
+        raise PrismError.unknown_message_type(
+            "a system message whose content is not text; Anthropic takes text only"
+        )
+    return message.content
+
+
+def _derived_index(messages: Sequence[Message]) -> int | None:
+    """Where a cache hint puts its one breakpoint: the reference's rule.
+
+    After the last STABLE message that precedes the first VOLATILE one. A
+    volatile-first sequence gets none, because nothing stable precedes it.
+    """
+    breakpoint_at = None
+    for index, message in enumerate(messages):
+        stability = getattr(message, "cache_stability", None)
+        if stability is CacheStability.VOLATILE:
+            break
+        if stability is CacheStability.STABLE:
+            breakpoint_at = index
+    return breakpoint_at
+
+
+def _derived_mark(message: Message) -> DerivedMark:
+    ttl = getattr(message, "cache_ttl", None)
+    return DerivedMark(where_not_null({"type": "ephemeral", "ttl": ttl}))
+
+
+def map_system(system_prompts: Sequence[SystemMessage]) -> str | list[dict[str, Any]] | None:
     """The top-level ``system`` field, or ``None`` when there is nothing to say.
 
-    Several prompts join with a blank line between them. Anthropic accepts an
-    array of blocks here too, but a joined string is what the reference sends
-    and the bytes are the contract.
+    With no cache mark, several prompts join with a blank line into one
+    string, as this port has always sent them. When any prompt carries a mark
+    (``cacheType`` in its provider options, or a cache hint), they go as one
+    text block each, so the mark sits on its own prompt and the prompts after it
+    stay outside the cached prefix. An empty prompt is left out either way:
+    Anthropic refuses an empty text block.
     """
-    parts = [prompt.content for prompt in system_prompts if prompt.content]
+    refuse_non_system_prompts(system_prompts)
+    prompts = [prompt for prompt in system_prompts if _system_text(prompt)]
+    derived = _derived_index(prompts)
+    marks = [
+        cache_control_from(prompt) or (_derived_mark(prompt) if index == derived else None)
+        for index, prompt in enumerate(prompts)
+    ]
 
-    return "\n\n".join(parts) if parts else None
+    if not prompts:
+        return None
+
+    if all(mark is None for mark in marks):
+        return "\n\n".join(prompt.content for prompt in prompts)
+
+    return [
+        {"type": "text", "text": prompt.content, **({"cache_control": mark} if mark else {})}
+        for prompt, mark in zip(prompts, marks, strict=True)
+    ]
 
 
-def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
+def map_messages(
+    messages: Sequence[Message],
+    *,
+    system_in_conversation: bool = False,
+    tool_result_cache_type: Any = None,
+) -> list[dict[str, Any]]:
     """Map messages onto Anthropic's ``messages`` array.
 
     Four things differ from the Responses API and each is easy to get subtly
@@ -78,49 +168,154 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
     4. Turns must alternate, so consecutive tool results travel as blocks inside
        ONE user turn rather than as several user turns.
 
-    :raises PrismError: ``unknown_message_type``
+    A system message in the list is sent as a mid-conversation
+    ``role: "system"`` turn only when ``system_in_conversation`` says the model
+    takes one, and only where Anthropic accepts it: after a user turn, and
+    either last or followed by an assistant turn. Anywhere else it is refused
+    before anything is sent.
+
+    Cache marks: a message's ``cacheType`` goes on its own last block that can
+    carry one; ``tool_result_cache_type`` on the last tool result; and one
+    breakpoint is DERIVED from cache hints. These are merged, not skipped when
+    another is present. The limit of four is settled on the whole body later.
+
+    :raises PrismError: ``unknown_message_type``, ``system_message_placement``,
+        ``reserved_message_attribute``
     """
     items: list[dict[str, Any]] = []
+    # Where the derived breakpoint goes: (turn, block) of the last block the
+    # last STABLE message contributed before the first VOLATILE one. Recorded
+    # as each message is mapped, because a later tool result can merge into the
+    # same turn and move what "its last block" would mean.
+    derived: tuple[int, int, Message] | None = None
+    volatile_seen = False
 
     for message in replayable_messages(messages):
-        if isinstance(message, SystemMessage):
-            # Reaching here means a system message was passed as a MESSAGE.
-            # Anthropic has no system role, and silently demoting it to a user
-            # turn would change what the model was told.
-            raise PrismError.unknown_message_type(
-                "a system message in the message list; pass it as a system prompt"
-            )
+        mark = cache_control_from(message) if isinstance(message, _MARKABLE) else None
+        before = (len(items), len(items[-1]["content"]) if items else 0)
 
-        if isinstance(message, UserMessage):
+        if isinstance(message, SystemMessage):
+            if not system_in_conversation:
+                # Anthropic refuses a system role on this model. Silently
+                # demoting it to a user turn would change what the model was
+                # told, so it is refused here, before the provider can 400.
+                raise PrismError.unknown_message_type(
+                    "a system message in the message list; this model takes it only as a "
+                    "system prompt"
+                )
+            text = _system_text(message)
+            if not text:
+                raise _placement("a system message in the message list must not be empty")
+            content = with_cache_control([{"type": "text", "text": text}], mark)
+            items.append({"role": "system", "content": content})
+        elif isinstance(message, UserMessage):
+            refuse_reserved_attributes(message.additional_attributes)
             items.append(
                 {
                     "role": "user",
                     # Text leads, then images, then documents -- the reference's
                     # order.
-                    "content": [
-                        {"type": "text", "text": message.text()},
-                        *(_map_image(image) for image in message.images()),
-                        *(_map_document(document) for document in message.documents()),
-                    ],
+                    "content": with_cache_control(
+                        [
+                            {"type": "text", "text": message.text()},
+                            *(_map_image(image) for image in message.images()),
+                            *(_map_document(document) for document in message.documents()),
+                        ],
+                        mark,
+                    ),
                     **message.additional_attributes,
                 }
             )
         elif isinstance(message, AssistantMessage):
-            _append_assistant(message, items)
+            _append_assistant(message, items, mark)
         elif isinstance(message, ToolResultMessage):
-            _append_tool_results(message, items)
+            _append_tool_results(message, items, mark)
         else:
             raise PrismError.unknown_message_type(type(message).__name__)
+
+        stability = getattr(message, "cache_stability", None)
+        if stability is CacheStability.VOLATILE:
+            volatile_seen = True
+        elif stability is CacheStability.STABLE and not volatile_seen and items:
+            after = (len(items), len(items[-1]["content"]))
+            if after != before:
+                derived = (len(items) - 1, after[1] - 1, message)
+
+    if derived is not None:
+        _mark_derived(items[derived[0]], derived[1], _derived_mark(derived[2]))
+
+    if tool_result_cache_type:
+        _mark_last_tool_result(items, tool_result_cache_type)
+
+    _check_system_placement(items)
 
     return items
 
 
-def _append_assistant(message: AssistantMessage, items: list[dict[str, Any]]) -> None:
+_MARKABLE = (UserMessage, AssistantMessage, ToolResultMessage, SystemMessage)
+
+
+def _placement(detail: str) -> PrismError:
+    return PrismError(ErrorCode.SYSTEM_MESSAGE_PLACEMENT, f"Anthropic refuses this: {detail}.")
+
+
+def _check_system_placement(items: Sequence[Mapping[str, Any]]) -> None:
+    """Anthropic's rule for a ``role: "system"`` turn, on the turns actually built.
+
+    Checked on the built list rather than on the messages, so a tool result
+    merged into a user turn, or an empty assistant turn left out, is judged as
+    it will be sent.
+    """
+    for index, item in enumerate(items):
+        if item.get("role") != "system":
+            continue
+        if index == 0 or items[index - 1].get("role") != "user":
+            raise _placement("a system message in the message list must follow a user turn")
+        if index + 1 < len(items) and items[index + 1].get("role") != "assistant":
+            raise _placement(
+                "a system message in the message list must be last, or be followed by an "
+                "assistant turn"
+            )
+
+
+def _mark_derived(item: dict[str, Any], last: int, mark: Mapping[str, Any]) -> None:
+    """Put the DERIVED mark on the last block at or before ``last`` that can carry one.
+
+    A block that already carries a mark keeps it: the caller's mark wins, and
+    the two would be one breakpoint anyway.
+    """
+    content = item["content"]
+    for index in range(last, -1, -1):
+        block = content[index]
+        if isinstance(block, Mapping) and block.get("type") not in UNCACHEABLE_TYPES:
+            if "cache_control" not in block:
+                content[index] = {**block, "cache_control": mark}
+            return
+
+
+def _mark_last_tool_result(items: list[dict[str, Any]], cache_type: Any) -> None:
+    """The reference's ``tool_result_cache_type``: the last tool-result turn's last block."""
+    for item in reversed(items):
+        content = item.get("content")
+        if (
+            item.get("role") == "user"
+            and isinstance(content, list)
+            and content
+            and isinstance(content[0], Mapping)
+            and content[0].get("type") == "tool_result"
+        ):
+            content[-1] = {**content[-1], "cache_control": {"type": cache_type}}
+            return
+
+
+def _append_assistant(
+    message: AssistantMessage, items: list[dict[str, Any]], mark: Mapping[str, Any] | None = None
+) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
         content_blocks = replay_content_blocks(replay)
         if content_blocks:
-            items.append({"role": "assistant", "content": content_blocks})
+            items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return
     content: list[dict[str, Any]] = []
     thinking = message.additional_content.get("thinking")
@@ -158,10 +353,12 @@ def _append_assistant(message: AssistantMessage, items: list[dict[str, Any]]) ->
     # A turn with neither text nor tool calls contributes nothing — Anthropic
     # rejects an empty content array.
     if content:
-        items.append({"role": "assistant", "content": content})
+        items.append({"role": "assistant", "content": with_cache_control(content, mark)})
 
 
-def _append_tool_results(message: ToolResultMessage, items: list[dict[str, Any]]) -> None:
+def _append_tool_results(
+    message: ToolResultMessage, items: list[dict[str, Any]], mark: Mapping[str, Any] | None = None
+) -> None:
     blocks = [
         {
             "type": "tool_result",
@@ -173,6 +370,9 @@ def _append_tool_results(message: ToolResultMessage, items: list[dict[str, Any]]
 
     if not blocks:
         return
+
+    # Only the LAST result carries the message's mark, as in the reference.
+    blocks = with_cache_control(blocks, mark)
 
     # Appended to the previous turn when that turn is already a user turn:
     # Anthropic requires roles to alternate and two user turns in a row is a 400.
@@ -196,12 +396,16 @@ def map_tools(tools: Sequence[Tool]) -> list[dict[str, Any]]:
     parameterless tool sends an empty object schema rather than omitting the key.
 
     Declaration order is preserved. Tool order reaches the model.
+
+    A tool's ``cacheType``/``cacheTtl`` provider options place a breakpoint on
+    it, as in the reference: a mark on the last tool caches the whole list.
     """
     return [
         {
             "name": tool.name,
             "description": tool.description,
             "input_schema": tool.parameters_as_schema(),
+            **({"cache_control": mark} if (mark := cache_control_from(tool)) else {}),
             **({"strict": True} if tool.provider_option("strict") else {}),
         }
         for tool in tools

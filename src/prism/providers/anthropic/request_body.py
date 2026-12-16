@@ -7,7 +7,9 @@ from typing import Any
 
 from prism._php import is_truthy, where_not_null
 from prism.errors import ErrorCode, PrismError
+from prism.providers.anthropic.cache import settle_breakpoints
 from prism.providers.anthropic.maps import (
+    accepts_system_messages_in_conversation,
     map_messages,
     map_system,
     map_tool_choice,
@@ -47,7 +49,11 @@ def build_request_body(
 
     body: dict[str, Any] = {
         "model": request.model,
-        "messages": map_messages(request.messages),
+        "messages": map_messages(
+            request.messages,
+            system_in_conversation=accepts_system_messages_in_conversation(request.model),
+            tool_result_cache_type=request.provider_option("tool_result_cache_type"),
+        ),
         "max_tokens": request.max_tokens if request.max_tokens is not None else DEFAULT_MAX_TOKENS,
     }
 
@@ -68,9 +74,17 @@ def build_request_body(
         # output_config. This port used to drop it while the reference sent it
         # (G-57).
         "output_config": {"effort": effort} if effort is not None else None,
+        # The top-level AUTOMATIC breakpoint, as the reference sends it. It
+        # takes one of the four slots, and is the first mark given up after
+        # the derived ones when the request would exceed them.
+        "cache_control": request.provider_option("cache_control"),
     }
 
     body.update(where_not_null(optional))
+
+    # Every route to a mark has run; the limit of four, the lifetime order and
+    # the last-block rule are settled on the body as it will be sent.
+    settle_breakpoints(body)
 
     return body
 

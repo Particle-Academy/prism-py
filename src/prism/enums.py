@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
-__all__ = ["FinishReason", "Provider", "ToolChoice"]
+__all__ = ["CacheStability", "FinishReason", "Provider", "ToolChoice"]
 
 
 class FinishReason(str, Enum):
@@ -23,6 +23,21 @@ class FinishReason(str, Enum):
     ERROR = "error"
     OTHER = "other"
     UNKNOWN = "unknown"
+
+
+class CacheStability(str, Enum):
+    """Whether a part of a request is the same on the next turn.
+
+    The portable half of prompt caching, as in the reference. A caller says
+    which parts are stable; where a breakpoint goes, or whether the provider
+    has breakpoints at all, is the provider's business. A provider that cannot
+    act on the hint ignores it, and the bytes it sends are the same either way.
+    """
+
+    #: The same on the next turn: a manual, a system prompt, settled history.
+    STABLE = "stable"
+    #: Different on the next turn: this turn's question, a timestamp.
+    VOLATILE = "volatile"
 
 
 class ToolChoice(Enum):

@@ -9,6 +9,7 @@ from prism import canonical
 from prism._php import data_get, is_truthy, strval
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
+from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
 from prism.providers.openai.replay import replayable_items
 from prism.providers.support import data_uri
 from prism.tool import Tool
@@ -52,6 +53,7 @@ def map_messages(
     system message maps to a bare string ``content``, a user message to a list
     of parts.
     """
+    refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
     for message in [*system_prompts, *replayable_messages(messages)]:
@@ -74,6 +76,7 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
     # content, not nested under a key of their own.
     #
     # Text leads, then images, then documents, matching the reference's order.
+    refuse_reserved_attributes(message.additional_attributes)
     return {
         "role": "user",
         "content": [

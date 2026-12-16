@@ -98,6 +98,10 @@ class Mistral(Provider):
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
 
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Always: a system message in the list is mapped in place, as a system turn."""
+        return True
+
     def text(self, request: Request) -> Response:
         decoded, headers = self._send(
             "chat/completions", build_request_body(request), request.client_options

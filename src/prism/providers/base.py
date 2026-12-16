@@ -21,6 +21,15 @@ __all__ = ["Provider"]
 class Provider:
     """Base class for every provider."""
 
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Whether a system message may be placed inside the message list for ``model``.
+
+        A caller (the harness) asks this before it places per-turn context
+        there. ``False`` by default: a provider that has not said it maps one in
+        place is not assumed to.
+        """
+        return False
+
     def text(self, request: Request) -> Response:
         self._unsupported("text")
 

@@ -49,6 +49,14 @@ class ErrorCode(str, Enum):
     #: A guarded fetch's answer was larger than ``max_bytes`` (G-90).
     MEDIA_TOO_LARGE = "media_too_large"
     UNFETCHABLE_MEDIA = "unfetchable_media"
+    #: A ``cache_control`` value the provider would refuse (G-391.2).
+    INVALID_CACHE_CONTROL = "invalid_cache_control"
+    #: The caller's own cache breakpoints break the provider's limit or ordering (G-391.2).
+    CACHE_BREAKPOINT_CONFLICT = "cache_breakpoint_conflict"
+    #: A system message in the message list where the provider refuses one (G-391.2).
+    SYSTEM_MESSAGE_PLACEMENT = "system_message_placement"
+    #: A user message's additional attributes set a field that decides its role or content.
+    RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
 
 
 class PrismError(Exception):

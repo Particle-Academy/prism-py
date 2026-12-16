@@ -198,6 +198,10 @@ class OpenAI(Provider):
         )
         return provider
 
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Always: a system message in the list is mapped in place, as a system turn."""
+        return True
+
     def text(self, request: Request) -> Response:
         if self.api_format == CHAT_COMPLETIONS:
             decoded, headers = self._chat_send(build_chat_request_body(request), request)

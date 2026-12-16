@@ -15,6 +15,7 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
+from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
 from prism.providers.support import data_uri
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
@@ -66,6 +67,7 @@ def map_messages(
     Mistral weights the earliest system turn most heavily, and a caller who set
     one expects it to lead.
     """
+    refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
     for message in [*system_prompts, *replayable_messages(messages)]:
@@ -114,6 +116,7 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
     transcript compared across the two ports and the reference matches byte for
     byte rather than only semantically.
     """
+    refuse_reserved_attributes(message.additional_attributes)
     return {
         "role": "user",
         "content": [
