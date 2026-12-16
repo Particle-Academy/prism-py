@@ -757,3 +757,57 @@ def test_every_drop_is_logged_with_kind_location_and_rule(caplog: pytest.LogCapt
         "Anthropic cache breakpoint dropped: kind=automatic location=cache_control rule=breakpoint_limit",
         "Anthropic cache breakpoint dropped: kind=derived location=messages.10.content.0 rule=breakpoint_limit",
     ]
+
+
+# -- data that only looks like a mark --------------------------------------
+
+
+def test_a_cache_control_key_in_tool_arguments_is_data_not_a_breakpoint() -> None:
+    # A model chose these arguments. Counted as marks, five of them would get
+    # every later replay of the conversation refused.
+    arguments = {f"k{i}": {"cache_control": {"type": "ephemeral"}} for i in range(5)}
+    stored = [{"type": "tool_use", "id": "c1", "name": "t", "input": arguments}]
+    history = [
+        UserMessage("q"),
+        AssistantMessage("", additional_content={"content_blocks": stored}),
+        ToolResultMessage([ToolResult("c1", "t", {}, "r")]),
+    ]
+
+    body = _send(lambda r: r.with_messages(history))
+
+    assert body["messages"][1]["content"][0]["input"] == arguments
+    assert _marks(body) == []
+
+
+def test_a_tool_parameter_named_cache_control_is_not_a_breakpoint() -> None:
+    tools = [Tool(f"t{i}", "d").with_string_parameter("cache_control", "x") for i in range(5)]
+
+    body = _send(lambda r: r.with_tools(tools).with_prompt("Hi"))
+
+    assert all("cache_control" in tool["input_schema"]["properties"] for tool in body["tools"])
+
+
+def test_deeply_nested_stored_content_does_not_exhaust_the_stack() -> None:
+    nested: dict[str, Any] = {"type": "text", "text": "leaf"}
+    for _ in range(5000):
+        nested = {"type": "wrapper", "content": [nested]}
+    stored = [{"type": "web_search_tool_result", "tool_use_id": "s", "content": [nested]}]
+
+    from prism.providers.anthropic.cache import settle_breakpoints
+
+    body = {"messages": [{"role": "assistant", "content": stored}]}
+    assert settle_breakpoints(body) == []
+
+
+def test_settling_never_modifies_the_callers_stored_content() -> None:
+    inner = {"type": "web_search_result", "url": "u", "cache_control": None}
+    stored = [{"type": "web_search_tool_result", "tool_use_id": "s", "content": [inner]}]
+    history = [
+        UserMessage("q"),
+        AssistantMessage("", additional_content={"content_blocks": stored}),
+    ]
+    history.append(UserMessage("r"))
+
+    _send(lambda r: r.with_messages(history))
+
+    assert inner == {"type": "web_search_result", "url": "u", "cache_control": None}

@@ -161,21 +161,40 @@ def _check_shape(mark: Any, location: str) -> None:
         )
 
 
+#: Keys whose values are DATA, never request structure: a tool's arguments and a
+#: tool's parameter schema. A ``cache_control`` key in either is a value the
+#: model or the caller chose, not a breakpoint, and counting it would let a
+#: model's tool arguments push every later replay of the conversation over the
+#: limit of four. The one place this port does not follow "any depth".
+_DATA_KEYS = frozenset({"input", "input_schema"})
+
+
 def _walk(value: Any, path: str) -> Iterator[tuple[dict[str, Any], str]]:
-    """Every dict holding a ``cache_control`` key at any depth, in document order."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "cache_control":
-                yield value, path
-            else:
-                yield from _walk(item, f"{path}.{key}")
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            yield from _walk(item, f"{path}.{index}")
+    """Every dict holding a ``cache_control`` key, in document order.
+
+    Iterative, so deeply nested stored content cannot exhaust the stack here.
+    """
+    # (True, holder, path) yields a holder; (False, value, path) visits a value.
+    stack: list[tuple[bool, Any, str]] = [(False, value, path)]
+    while stack:
+        emit, current, where = stack.pop()
+        if emit:
+            yield current, where
+            continue
+        children: list[tuple[bool, Any, str]] = []
+        if isinstance(current, dict):
+            for key, item in current.items():
+                if key == "cache_control":
+                    children.append((True, current, where))
+                elif key not in _DATA_KEYS:
+                    children.append((False, item, f"{where}.{key}"))
+        elif isinstance(current, list):
+            children = [(False, item, f"{where}.{index}") for index, item in enumerate(current)]
+        stack.extend(reversed(children))
 
 
 def _block_positions(body: Mapping[str, Any]) -> set[int]:
-    """The ids of dicts a breakpoint is documented to sit on: those are shape-checked."""
+    """The ids of the dicts this request built at a breakpoint position."""
     found: set[int] = set()
     for tool in body.get("tools") or []:
         found.add(id(tool))
@@ -184,11 +203,11 @@ def _block_positions(body: Mapping[str, Any]) -> set[int]:
         found.add(id(block))
     for message in body.get("messages") or []:
         content = message.get("content") if isinstance(message, dict) else None
+        # Each block is this request's own copy. The dicts INSIDE a replayed
+        # block are not (the copy is shallow), so they are counted but neither
+        # shape-checked nor modified.
         for block in content if isinstance(content, list) else []:
             found.add(id(block))
-            nested = block.get("content") if isinstance(block, dict) else None
-            for inner in nested if isinstance(nested, list) else []:
-                found.add(id(inner))
     return found
 
 
@@ -220,8 +239,12 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
         for holder, location in _walk(body.get(section), section):
             mark = holder["cache_control"]
             if mark is None:
-                # A null mark is no mark; it must not reach the wire as null.
-                del holder["cache_control"]
+                # A null mark is no mark. At a block position the dict is this
+                # request's own copy and the key is removed, so it never reaches
+                # the wire as null; deeper, the dict may be the caller's stored
+                # content, which is not modified.
+                if id(holder) in positions:
+                    del holder["cache_control"]
                 continue
             if id(holder) in positions:
                 _check_shape(mark, location)
