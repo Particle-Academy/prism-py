@@ -128,6 +128,8 @@ class _Used:
     def __init__(self, candidate: Callable[[str, int], str]) -> None:
         self._ids: set[str] = set()
         self._candidate = candidate
+        #: The wire id each original call id was last sent under.
+        self.latest: dict[str, str] = {}
 
     def __contains__(self, value: object) -> bool:
         return value in self._ids
@@ -140,7 +142,11 @@ class _Used:
             n += 1
             chosen = self._candidate(original, n)
         self._ids.add(chosen)
+        self.latest[original] = chosen
         return chosen
+
+    def add(self, value: str) -> None:
+        self._ids.add(value)
 
     def take(self, value: str) -> str:
         """``value`` itself, joining; refused when it is already used."""
@@ -223,7 +229,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
 
     for index, message in enumerate(view.messages):
         if isinstance(message, AssistantMessage):
-            calls = _assistant(message, form, used, view, index)
+            calls = _assistant(message, form, used, view, index, latest)
             if calls:
                 latest = calls
                 carried.append(calls)
@@ -262,20 +268,26 @@ def _stored_list(message: AssistantMessage, form: WireForm) -> list[Mapping[str,
 
 
 def _assistant(
-    message: AssistantMessage, form: WireForm, used: _Used, view: WireView, index: int
+    message: AssistantMessage,
+    form: WireForm,
+    used: _Used,
+    view: WireView,
+    index: int,
+    latest: list[_Call] | None,
 ) -> list[_Call]:
     stored = _stored_list(message, form)
     if stored is not None:
-        return _stored_calls(message, stored, form, used, view, index)
+        return _stored_calls(stored, form, used, view, index, latest)
 
     calls: list[_Call] = []
     renamed: list[ToolCall] = []
     for tool_call in message.tool_calls:
         call = _Call(pairs_as=tool_call.id if _is_id(tool_call.id) else None)
-        call.wire_id = used.claim(tool_call.id) if _is_id(tool_call.id) else None
         if form is WireForm.RESPONSES:
             call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
-            call.wire_call_id = _claim_call_id(used, call.call_id, tool_call.id, call.wire_id)
+            call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id, tool_call.id)
+        else:
+            call.wire_id = used.claim(tool_call.id) if _is_id(tool_call.id) else None
         calls.append(call)
         wire_id = tool_call.id if call.wire_id is None else call.wire_id
         result_id = call.wire_call_id if form is WireForm.RESPONSES else tool_call.result_id
@@ -302,24 +314,43 @@ def _sendable_call_id(call_id: Any, item_id: Any) -> str:
     raise PrismError.invalid_tool_call_id()
 
 
-def _claim_call_id(used: _Used, call_id: Any, item_id: Any, wire_id: str | None) -> Any:
-    """A Responses call id under its own rule; equal to the item id, it stays equal."""
-    if not _is_id(call_id):
-        return call_id
-    if call_id == item_id and wire_id is not None:
-        return wire_id
-    return used.claim(call_id)
+def _claim_responses(used: _Used, call_id: str, item_id: Any) -> tuple[str, str | None]:
+    """A Responses call's wire call id, then its wire item id, each by its own rule.
+
+    The call id is claimed first, as the reference claims it; an item id
+    equal to it stays equal to it. An item id is optional.
+    """
+    wire_call_id = used.claim(call_id)
+    if not _is_id(item_id):
+        return wire_call_id, None
+    if item_id == call_id:
+        return wire_call_id, wire_call_id
+    return wire_call_id, used.claim(item_id)
+
+
+def _is_call_block(kind: Any) -> bool:
+    """An Anthropic call block: ``tool_use`` or ``*_tool_use``."""
+    return kind == "tool_use" or (isinstance(kind, str) and kind.endswith("_tool_use"))
+
+
+def _is_result_block(kind: Any) -> bool:
+    """An Anthropic result block: ``tool_result`` or ``*_tool_result``."""
+    return kind == "tool_result" or (isinstance(kind, str) and kind.endswith("_tool_result"))
 
 
 def _stored_calls(
-    message: AssistantMessage,
     stored: list[Mapping[str, Any]],
     form: WireForm,
     used: _Used,
     view: WireView,
     index: int,
+    latest: list[_Call] | None,
 ) -> list[_Call]:
-    """The ids of replayed stored content, renamed by the walk; the message is not rebuilt."""
+    """The ids of replayed stored content, renamed by the walk; the message is not rebuilt.
+
+    A stored block holding a call is the call as sent, so it takes the call's
+    wire ids and its results pair with it.
+    """
     renames: StoredIds = {}
     calls: list[_Call] = []
 
@@ -330,8 +361,7 @@ def _stored_calls(
             item_id = item.get("id")
             call_id = _sendable_call_id(item.get("call_id"), item_id)
             call = _Call(pairs_as=item_id if _is_id(item_id) else None, call_id=call_id)
-            call.wire_id = used.claim(item_id) if _is_id(item_id) else None
-            call.wire_call_id = _claim_call_id(used, call_id, item_id, call.wire_id)
+            call.wire_call_id, call.wire_id = _claim_responses(used, call_id, item_id)
             fields: dict[str, str] = {}
             if call.wire_id is not None and call.wire_id != item_id:
                 fields["id"] = call.wire_id
@@ -341,38 +371,35 @@ def _stored_calls(
                 renames[position] = fields
             calls.append(call)
     else:
-        # Anthropic: call blocks (tool_use, server_tool_use, mcp_tool_use) in
-        # order, then the blocks answering them inside the turn, in order.
-        in_turn: dict[str, list[_Call]] = {}
-        answers: list[int] = []
+        # Anthropic: the turn's calls (tool_use, *_tool_use) first, in order;
+        # then the results in it, which pair with this turn's calls, or with
+        # the latest turn's when this one has none.
         for position, block in enumerate(stored):
-            if "tool_use_id" in block:
-                answers.append(position)
-                continue
-            kind, block_id = block.get("type"), block.get("id")
-            if not (isinstance(kind, str) and kind.endswith("_use") and _is_id(block_id)):
+            block_id = block.get("id")
+            if not (_is_call_block(block.get("type")) and _is_id(block_id)):
                 continue
             wire_id = used.claim(block_id)
-            call = _Call(pairs_as=block_id, wire_id=wire_id)
+            calls.append(_Call(pairs_as=block_id, wire_id=wire_id))
             if wire_id != block_id:
                 renames[position] = {"id": wire_id}
-            in_turn.setdefault(block_id, []).append(call)
-            if kind == "tool_use":
-                calls.append(call)
-        for position in answers:
-            named = stored[position].get("tool_use_id")
-            if not _is_id(named):
+        answering = calls or _answering_message(latest)
+        for position, block in enumerate(stored):
+            named = block.get("tool_use_id")
+            kind = block.get("type")
+            if not (_is_result_block(kind) and isinstance(named, str)):
                 continue
-            if named not in in_turn:
-                used.take(named)
-                continue
-            call = _next_unanswered(in_turn[named])
-            if call.wire_id != named:
-                renames[position] = {"tool_use_id": str(call.wire_id)}
-        for same in in_turn.values():
-            _refuse_ambiguous(same)
-        # A call answered inside the turn is not answered again by a later result.
-        calls = [call for call in calls if call.answered == 0]
+            same = [call for call in answering if call.pairs_as == named]
+            if same:
+                wire: str = str(_next_unanswered(same).wire_id)
+            elif kind == "tool_result":
+                wire = used.take(named)
+            else:
+                # A server tool's result carried on past a paused turn: under
+                # the id its call was last sent under.
+                wire = used.latest.get(named, named)
+                used.add(wire)
+            if wire != named:
+                renames[position] = {"tool_use_id": wire}
 
     if renames:
         view.stored[index] = renames
