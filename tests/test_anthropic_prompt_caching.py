@@ -993,3 +993,50 @@ def test_a_cache_api_mark_on_a_turn_ending_in_server_tool_output_stays() -> None
     assert body["messages"][1]["content"][1]["cache_control"] == {"type": "ephemeral"}
     assert len(_every_mark(body)) == 1
     assert stored == before
+
+
+def test_a_stripped_tool_output_mark_reaches_the_consumer_at_the_tool_result_block(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The ruling: stripped marks are recorded out of band, counted and REPORTED.
+    # The consumer's channel here is the "prism" logger: one record per
+    # tool-result block with its count (a tool chooses how many marks it
+    # returns, and must not choose how many log lines), named at the block.
+    history = [
+        UserMessage("q"),
+        AssistantMessage("found", additional_content={"content_blocks": _searched(_five_marks())}),
+        UserMessage("n"),
+    ]
+    with caplog.at_level("WARNING", logger="prism"):
+        _send(lambda r: r.with_messages(history))
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == [
+        "Anthropic cache marks in tool output stripped: location=messages.1.content.1 count=5"
+    ]
+
+
+def test_tool_output_nested_100k_levels_deep_is_walked_in_linear_time() -> None:
+    import time
+
+    from prism.providers.anthropic.cache import DroppedBreakpoint, settle_breakpoints
+
+    deep: dict[str, Any] = {"type": "web_search_result", "cache_control": {"type": "ephemeral"}}
+    for _ in range(100_000):
+        deep = {"type": "wrapper", "content": [deep]}
+    other: dict[str, Any] = {"leaf": "x"}
+    for _ in range(100_000):
+        other = {"nested": [other]}
+    stored = [
+        {"type": "web_search_tool_result", "tool_use_id": "s", "content": [deep]},
+        {"type": "container_upload", "file_id": "f", "extra": other},
+    ]
+    body = {
+        "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": stored}]
+    }
+
+    started = time.monotonic()
+    dropped = settle_breakpoints(body)
+    # A path built at every level is quadratic: minutes at this depth.
+    assert time.monotonic() - started < 5
+    assert dropped == [DroppedBreakpoint("tool_output", "messages.1.content.0", "tool_output")]
