@@ -244,7 +244,7 @@ def test_a_block_with_a_tool_use_id_is_a_tool_result_whatever_its_type(
             "id": "srv_1",
             "step": 0,
         }
-    ] * 2
+    ] * 3  # its own mark is tool output too
 
 
 def test_a_block_with_no_tool_use_id_and_no_result_type_loses_only_its_own_mark(
@@ -333,14 +333,44 @@ def test_only_the_input_of_a_use_block_is_exempt_every_other_mark_is_tool_output
     rest = {key: value for key, value in sent[0].items() if key != "input"}
     assert _keys_folding_to_the_mark(rest) == 0
     assert list(sent[0]) == [key for key in block if key != "cache_control"]
+    # Reported under its tool_use_id, else its id. Its own mark goes silently
+    # unless it answers a call (a tool_use_id): then it is counted.
     expected = {
         "origin": "tool_output",
         "reason": "tool_output",
         "type": kind,
-        "id": "use_0" if with_id else "",
+        "id": "use_0" if with_id else "use_1",
         "step": 0,
     }
-    assert [mark.to_dict() for mark in heard] == [expected] * 2
+    assert [mark.to_dict() for mark in heard] == [expected] * (3 if with_id else 2)
+
+
+@pytest.mark.parametrize("kind", ["tool_result", "odd_tool_result", "web_search_tool_result"])
+@pytest.mark.parametrize("with_id", [False, True])
+def test_a_replayed_result_reports_every_mark_its_own_included_under_its_tool_use_id_or_id(
+    recorder: Recorder, kind: str, with_id: bool
+) -> None:
+    heard: list[Any] = []
+    block: dict[str, Any] = {
+        "type": kind,
+        "id": "use_1",
+        **({"tool_use_id": "use_0"} if with_id else {}),
+        "input": {"cache_control": dict(_MARK), "Cache_Control": 1, "q": [{"CACHE_CONTROL": 2}]},
+        "content": [{"type": "text", "text": "t", "cache_control": dict(_MARK)}],
+        "meta": {"CACHE_CONTROL": dict(_MARK)},
+        "cache_control": dict(_MARK),
+    }
+    sent = _replayed(recorder, [block], heard.extend)
+
+    assert _keys_folding_to_the_mark(sent) == 0
+    expected = {
+        "origin": "tool_output",
+        "reason": "tool_output",
+        "type": kind,
+        "id": "use_0" if with_id else "use_1",
+        "step": 0,
+    }
+    assert [mark.to_dict() for mark in heard] == [expected] * 6
 
 
 def test_a_block_with_a_tool_use_id_and_no_input_is_all_tool_output(recorder: Recorder) -> None:
