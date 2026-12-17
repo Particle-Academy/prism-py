@@ -422,6 +422,9 @@ def _marks_at_depths(count: int) -> list[Any]:
     ]
 
 
+_LONE_SURROGATE_IN = re.compile("[\ud800-\udfff]")
+
+
 def _plain_type(kind: str) -> bool:
     return re.fullmatch("[a-z_]+", kind) is not None
 
@@ -444,7 +447,8 @@ def test_the_line_is_phps(
 
     count, kind, tool_id = vector["count"], vector["type"], vector["id"]
     output = _marks_at_depths(count) if count else [{"type": "text", "text": "clean"}]
-    refused: PrismError | None = None
+    refused: Exception | None = None
+    recorder.requests.clear()
     with caplog.at_level("WARNING", logger="prism"):
         try:
             if kind == "tool_result":
@@ -469,19 +473,25 @@ def test_the_line_is_phps(
                         UserMessage("n"),
                     ]
                 ).as_text()
-        except PrismError as error:
+        except (PrismError, UnicodeEncodeError) as error:
             refused = error
 
     expected = [] if vector["line_hex"] is None else [_line_of(vector["line_hex"])]
     if not _plain_type(kind):
-        # Not one plain lower-case name: refused as stored content before the
-        # strip, so its line is checked as written.
-        assert refused is not None
-        assert refused.code == "unreplayable_stored_content"
-        assert _stripped_lines(caplog) == []
+        # A block type that is not one plain lower-case name. The TypeScript port
+        # refuses it as stored content before the strip; this port sends it,
+        # and as it ends in _tool_result it is tool output: stripped, and its
+        # line written with the type JSON-escaped, as PHP writes it.
+        assert refused is None, refused
         assert tool_output_line(count, kind, tool_id) == expected[0]
+        assert _stripped_lines(caplog) == expected
         return
-    assert refused is None or refused.code == "invalid_tool_call_id", refused
+    if _LONE_SURROGATE_IN.search(tool_id):
+        # Nothing is sent: the id cannot be encoded as UTF-8.
+        assert isinstance(refused, UnicodeEncodeError), refused
+        assert recorder.requests == []
+    else:
+        assert refused is None, refused
     assert _stripped_lines(caplog) == expected
 
 
@@ -604,16 +614,10 @@ def test_string_tool_output_is_sent_as_the_text_it_is(
 def test_messages_of_any_iterable_kind_are_stripped(
     recorder: Recorder, route: tuple[str, str, str, dict[str, Any], dict[str, Any]], kind: str
 ) -> None:
-    from prism.registry import resolve_provider
-
     _name, provider, model, config, reply = route
     recorder.reply = reply
-    request = (
-        Prism.text()
-        .using(provider, model, dict(config))
-        .with_messages(_answered({"ok": 1}))
-        .to_request()
-    )
+    pending = Prism.text().using(provider, model, dict(config)).with_messages(_answered({"ok": 1}))
+    request = pending.to_request()
     messages = _answered({"cache_control": {"type": "ephemeral"}})
 
     class _List(list[Message]):
@@ -636,7 +640,7 @@ def test_messages_of_any_iterable_kind_are_stripped(
         "generator": (message for message in messages),
     }[kind]
     request.messages = given
-    resolve_provider(provider, **dict(config)).text(request)
+    pending._provider.text(request)
 
     body = recorder.requests[0].body
     assert body is not None and _marks(body.decode("utf-8")) == 0
@@ -748,24 +752,36 @@ def test_a_mapping_that_hides_its_mark_from_overridable_reads_gets_none_through(
         assert _marks(body) == 0, output
 
 
-# Review a69e092 on dc1e538, P3: a stream's body is built when it is first
-# iterated, not at as_stream(). A mark written into tool output in between is
-# stripped from that body AND reported.
+# Review a69e092 on dc1e538, P3: a stream's report must be computed by the
+# same read its body is built from. Python builds a stream's body when
+# as_stream() is called, so the read there is the one that strips AND reports:
+# a mark present then is stripped and reported, and one written after it is in
+# neither the body nor the report.
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
-def test_a_stream_strips_and_reports_a_mark_written_before_its_first_iteration(
+def test_a_stream_reports_what_its_body_was_built_without(
     recorder: Recorder, route: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     _name, provider, model, config, reply = route
     recorder.reply = reply
-    output: dict[str, Any] = {"ok": 1}
+    present: dict[str, Any] = {"ok": 1, "cache_control": {"type": "ephemeral"}}
+    later: dict[str, Any] = {"ok": 2}
+    messages = [
+        UserMessage("q"),
+        AssistantMessage(
+            "", tool_calls=[ToolCall("call_1", "lookup", "{}"), ToolCall("call_2", "lookup", "{}")]
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("call_1", "lookup", {}, present),
+                ToolResult("call_2", "lookup", {}, later),
+            ]
+        ),
+    ]
     with caplog.at_level("WARNING", logger="prism"):
         stream = (
-            Prism.text()
-            .using(provider, model, dict(config))
-            .with_messages(_answered(output))
-            .as_stream()
+            Prism.text().using(provider, model, dict(config)).with_messages(messages).as_stream()
         )
-        output["cache_control"] = {"type": "ephemeral"}
+        later["cache_control"] = {"type": "ephemeral"}
         with contextlib.suppress(PrismError):
             for _event in stream:
                 pass

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from prism.cache_marks import DroppedBreakpoint, log_dropped_cache_marks
+from prism.cache_marks import DroppedBreakpoint, StrippedToolOutputMark, log_dropped_cache_marks
 from prism.errors import PrismError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -32,12 +32,15 @@ class Provider:
         """
         return False
 
-    def report_cache_marks_dropped(self, dropped: Sequence[DroppedBreakpoint]) -> None:
-        """Report what a request dropped, before it is sent, when it dropped anything.
+    def report_cache_marks_dropped(
+        self, dropped: Sequence[DroppedBreakpoint | StrippedToolOutputMark]
+    ) -> None:
+        """Log what a request dropped, when it dropped anything.
 
-        Called for every provider with the marks taken out of the request's
-        tool output (``Request.dropped_cache_marks()``), so a provider added
-        later reports them too. Each is a warning on the ``prism`` logger.
+        Not called for tool output any more: ``Request.messages`` logs each tool
+        result's marks itself, once, as a provider reads them. Kept for a
+        caller that reports a list of its own; each is a warning on the
+        ``prism`` logger.
         """
         if dropped:
             log_dropped_cache_marks(dropped)

@@ -235,8 +235,9 @@ class PendingRequest:
         # a capability does not have to touch the contract every provider
         # implements.
         request = self.to_request()
-        # Before anything is sent, on every provider: what came out of tool output.
-        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages.
         events: Iterator[StreamEvent] = self._provider.stream(request)
 
         return events
@@ -250,6 +251,7 @@ class PendingRequest:
             )
 
         request = self.to_request()
-        # Before anything is sent, on every provider: what came out of tool output.
-        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages.
         return self._provider.text(request)

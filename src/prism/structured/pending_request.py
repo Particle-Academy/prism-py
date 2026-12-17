@@ -73,8 +73,9 @@ class StructuredPendingRequest(PendingRequest):
         # a capability does not have to touch the contract every provider
         # implements.
         request = self.to_request()
-        # Before anything is sent, on every provider: what came out of tool output.
-        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages.
         result = self._provider.structured(request)
 
         if not isinstance(result, StructuredResponse):  # pragma: no cover - defensive

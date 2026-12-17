@@ -31,7 +31,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
-from prism.cache_marks import DroppedBreakpoint, holds_cache_mark, without_cache_marks
+from prism.cache_marks import (
+    DroppedBreakpoint,
+    StrippedToolOutputMark,
+    log_tool_output_marks,
+    without_cache_marks,
+)
 from prism.errors import ErrorCode, PrismError
 
 __all__ = [
@@ -40,6 +45,7 @@ __all__ = [
     "DerivedMark",
     "DroppedBreakpoint",
     "PlacedMark",
+    "StrippedToolOutputMark",
     "cache_control_from",
     "hint_ttl",
     "settle_breakpoints",
@@ -218,7 +224,7 @@ def _is_tool_result(block: Any) -> bool:
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
 
 
-def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
+def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
     """Tool output is DATA (G-391.2).
 
     Every ``cache_control`` inside a tool-result block of the messages is
@@ -228,55 +234,45 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
     only when the cache API placed it (a :class:`PlacedMark` or
     :class:`DerivedMark`); one that arrived with stored content is stripped.
 
-    The block is replaced in its message's content by a deep copy: the dicts
-    inside a replayed block are the caller's (the replay copy is shallow), and
-    are never written to.
+    Every tool-result block is replaced in its message's content by a plain
+    copy, read once (``without_cache_marks``), so what is checked is what is
+    sent, and the dicts inside a replayed block, which are the caller's (the
+    replay copy is shallow), are never written to. Each block's marks are one
+    warning, particle-academy/prism's line, naming its type and ``tool_use_id``.
     """
-    stripped: list[DroppedBreakpoint] = []
-
-    # Shared with every provider's tool-output strip (prism.cache_marks).
-    holds_mark = holds_cache_mark
-
-    def clean(value: Any, where: str) -> Any:
-        return without_cache_marks(value, where, stripped)
-
-    for m, message in enumerate(body.get("messages") or []):
+    stripped: list[StrippedToolOutputMark] = []
+    for message in body.get("messages") or []:
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             continue
         for b, block in enumerate(content):
             if not _is_tool_result(block):
                 continue
-            where = f"messages.{m}.content.{b}"
-            own = block.get("cache_control")
-            placed = isinstance(own, (PlacedMark, DerivedMark))
-            strip_own = "cache_control" in block and not placed
-            if not strip_own and not any(
-                holds_mark(item) for key, item in block.items() if key != "cache_control"
-            ):
-                continue
+            removed = [0]
             copy: dict[str, Any] = {}
-            for key, item in block.items():
+            for key, item in dict.items(block):
                 if key == "cache_control":
-                    if placed:
+                    if isinstance(item, (PlacedMark, DerivedMark)):
                         copy[key] = item
-                    elif item is not None:
-                        stripped.append(DroppedBreakpoint("tool_output", where, "tool_output"))
+                    else:
+                        removed[0] += 1
                     continue
-                copy[key] = clean(item, where)
+                copy[key] = without_cache_marks(item, removed)
             content[b] = copy
-
-    # One warning per tool-result block, with its count, not one per mark: how
-    # many marks a tool's output carries is the tool's choice, and must not be
-    # how many lines it writes into the consumer's logs.
-    counts: dict[str, int] = {}
-    for drop in stripped:
-        counts[drop.location] = counts.get(drop.location, 0) + 1
-    for location, count in counts.items():
-        logger.warning(
-            "Anthropic cache marks in tool output stripped: location=%s count=%d", location, count
-        )
+            kind = str(copy.get("type"))
+            tool_id = _scalar_id(copy.get("tool_use_id"))
+            stripped.extend(StrippedToolOutputMark(kind, tool_id) for _ in range(removed[0]))
+            log_tool_output_marks(removed[0], kind, tool_id)
     return stripped
+
+
+def _scalar_id(value: Any) -> str:
+    """A block's ``tool_use_id`` as PHP's ``(string)`` writes a scalar one; else empty."""
+    if isinstance(value, bool):
+        return "1" if value else ""
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return ""
 
 
 def _block_positions(body: Mapping[str, Any]) -> set[int]:
@@ -309,7 +305,7 @@ def _last_cacheable_block(body: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
+def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint | StrippedToolOutputMark]:
     """Bring the body's breakpoints within Anthropic's rules, IN PLACE.
 
     Returns what was dropped, in the order it was dropped.
@@ -346,7 +342,7 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
     else:
         body.pop("cache_control", None)
 
-    dropped: list[DroppedBreakpoint] = list(stripped)
+    dropped: list[DroppedBreakpoint | StrippedToolOutputMark] = list(stripped)
 
     def drop(mark: _Mark, rule: str) -> None:
         del mark.holder["cache_control"]

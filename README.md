@@ -98,13 +98,19 @@ Completions, Mistral and every gateway speaking their format (OpenRouter,
 Requesty, any `configure_providers()` entry), which send a tool's result as
 returned, never pass one on; on Anthropic one inside a replayed tool-result
 block (`tool_result`, or a server or MCP tool's `*_tool_result`) is stripped
-too. None is counted or refused, and your messages are not modified. A mark on the tool-result block itself is kept only when you
-placed it (`cacheType` on a tool result message, or `tool_result_cache_type`).
-Every dropped or stripped mark is reported as a warning on the `prism` logger,
-naming its kind, its location (`messages.2.tool_results.0` for a tool result,
-`messages.1.content.1` for a replayed block) and the rule; marks stripped from one
-tool-result block share one warning with their `count`. Attach a handler there
-to count them.
+too. The strip reads each value once into the plain copy that is sent, so
+output that reads differently a second time gets no mark through; a null
+`cache_control` goes too. A tool's string output is text and is sent as it is,
+whatever JSON it holds. None is counted or refused, and your messages are not
+modified. A mark on the tool-result block itself is kept only when you placed
+it (`cacheType` on a tool result message, or `tool_result_cache_type`).
+Every stripped mark is reported as a warning on the `prism` logger, once per
+tool result however often it is sent, as the same line particle-academy/prism
+logs:
+`Prism: dropped 2 tool_output cache breakpoint(s) from "tool_result" "call_1" (tool output is data and never places a breakpoint).`
+The type and id are JSON-escaped, so an id cannot break the line. A dropped
+breakpoint is a warning naming its kind, location and rule, with a `count`.
+Attach a handler there to count them.
 
 Not every capability reaches every provider, because not every provider has one.
 `images`, `moderation`, `text_to_speech`, `files` and `batch` are OpenAI-only
