@@ -235,7 +235,7 @@ def _is_container(value: Any) -> bool:
     return isinstance(value, (dict, list, tuple))
 
 
-def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any]]) -> Any:
+def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any, int]]) -> Any:
     """``value`` as the encoder sends it: resolved through ``canonical.json_form``.
 
     The encoder's own resolver, read until what it gives is JSON-native, so
@@ -245,6 +245,10 @@ def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any]]) -> Any:
     reused while it runs. An object that resolves to itself, at any remove,
     or keeps giving new objects past MAX_TOOL_OUTPUT_DEPTH, is refused: the
     encoder would never finish it.
+
+    Linear in the objects resolved: the chain is checked for a repeat by id,
+    and a chain that reaches an object already resolved stops there, counting
+    that object's own length against the limit.
     """
     from prism import canonical
     from prism.errors import PrismError
@@ -255,14 +259,26 @@ def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any]]) -> Any:
     if known is not None:
         return known[1]
     chain = [value]
+    # Every object in chain is held by chain, so no id here is reused.
+    in_chain = {id(value)}
+    #: Objects past the chain that resolve to the same result (a resolved tail).
+    beyond = 0
     current = canonical.json_form(value)
     while not canonical.is_json_native(current):
-        if len(chain) >= MAX_TOOL_OUTPUT_DEPTH or any(each is current for each in chain):
+        tail = resolutions.get(id(current))
+        if tail is not None and tail[0] is current:
+            beyond = tail[2]
+            if len(chain) + beyond > MAX_TOOL_OUTPUT_DEPTH:
+                raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+            current = tail[1]
+            break
+        if len(chain) >= MAX_TOOL_OUTPUT_DEPTH or id(current) in in_chain:
             raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
         chain.append(current)
+        in_chain.add(id(current))
         current = canonical.json_form(current)
-    for each in chain:
-        resolutions[id(each)] = (each, current)
+    for index, each in enumerate(chain):
+        resolutions[id(each)] = (each, current, len(chain) - index + beyond)
     return current
 
 
@@ -333,7 +349,7 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     from prism.errors import PrismError
 
     # Objects resolved for JSON (``to_dict``), each with what it gave.
-    resolutions: dict[int, tuple[Any, Any]] = {}
+    resolutions: dict[int, tuple[Any, Any, int]] = {}
     value = _resolved(value, resolutions)
     if not _is_container(value):
         return _scalar(value)
