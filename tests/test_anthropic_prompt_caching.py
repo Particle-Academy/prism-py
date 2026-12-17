@@ -491,7 +491,8 @@ def test_the_capability_answer_matches_what_is_sent() -> None:
     provider = Anthropic(api_key="k", transport=RecordingTransport())
     assert provider.accepts_system_messages_in_conversation(SUPPORTS_SYSTEM) is True
     assert provider.accepts_system_messages_in_conversation(NO_SYSTEM) is False
-    assert provider.accepts_system_messages_in_conversation("claude-sonnet-5-5 ") is False
+    # Read after PHP's trim(), as the reference and the TypeScript port read it.
+    assert provider.accepts_system_messages_in_conversation("claude-sonnet-5-5 ") is True
     assert provider.accepts_system_messages_in_conversation("CLAUDE-SONNET-5-5") is False
 
 
@@ -598,6 +599,26 @@ def test_a_system_message_after_server_tool_use_is_sent() -> None:
     )
 
     assert body["messages"][-1]["role"] == "system"
+
+
+@pytest.mark.parametrize("edge", [" ", "\t", "\n", "\r", "\0", "\x0b"])
+def test_the_model_is_read_after_trimming_exactly_what_php_trim_removes(edge: str) -> None:
+    from prism.providers.anthropic.provider import Anthropic
+
+    provider = Anthropic(api_key="k", transport=RecordingTransport())
+    assert provider.accepts_system_messages_in_conversation(f"{edge}{edge}claude-opus-5-5{edge}")
+    assert provider.accepts_system_messages_in_conversation(f" claude-opus-5-5-20261201{edge}")
+
+
+@pytest.mark.parametrize("edge", ["\f", "\u00a0", "\u2028", "\u3000", "\ufeff", "\u200b"])
+def test_the_model_keeps_what_php_trim_does_not_remove(edge: str) -> None:
+    # Not str.strip(): it would also remove a form feed and Unicode spaces,
+    # which PHP's trim() leaves, so the ports would disagree on these.
+    from prism.providers.anthropic.provider import Anthropic
+
+    provider = Anthropic(api_key="k", transport=RecordingTransport())
+    assert provider.accepts_system_messages_in_conversation(f"{edge}claude-opus-5-5") is False
+    assert provider.accepts_system_messages_in_conversation(f"claude-opus-5-5{edge}") is False
 
 
 @pytest.mark.parametrize(
