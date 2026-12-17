@@ -336,7 +336,7 @@ def _assistant(
             call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
             call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id, tool_call.id)
         else:
-            call.wire_id = used.claim(tool_call.id) if _is_id(tool_call.id) else None
+            call.wire_id = used.claim(_usable_id(tool_call.id))
         calls.append(call)
         wire_id = tool_call.id if call.wire_id is None else call.wire_id
         result_id = call.wire_call_id if form is WireForm.RESPONSES else tool_call.result_id
@@ -349,6 +349,25 @@ def _assistant(
     if any(new is not old for new, old in zip(renamed, message.tool_calls, strict=True)):
         view.messages[index] = replace(message, tool_calls=renamed)
     return calls
+
+
+def _usable_id(value: Any) -> str:
+    """An id a call or result is sent under; an empty one is no id.
+
+    :raises PrismError: ``invalid_tool_call_id`` when it is not a non-empty string.
+    """
+    if not _is_id(value):
+        raise PrismError.invalid_tool_call_id()
+    return value
+
+
+def _stored_id(value: Any) -> str | None:
+    """A stored block's id: None when it has none, else a usable id.
+
+    :raises PrismError: ``invalid_tool_call_id`` when it has one that is empty
+        or not a string.
+    """
+    return None if value is None else _usable_id(value)
 
 
 def _sendable_call_id(call_id: Any, item_id: Any) -> str:
@@ -561,10 +580,11 @@ def _stored_blocks(
 ) -> list[_Call]:
     """Anthropic: the turn's calls (tool_use, *_tool_use); then the results in it,
     which pair with this turn's calls, or with the latest turn's when this one has none."""
+    # A stored block's id, when it has one, must be one: an empty id is no id.
     blocks = [
         (p, block)
         for p, block in enumerate(stored)
-        if _is_call_block(block.get("type")) and _is_id(block.get("id"))
+        if _is_call_block(block.get("type")) and _stored_id(block.get("id")) is not None
     ]
     tied = _tie(message.tool_calls, blocks, "input", _BLOCK_PASSES)
 
@@ -588,7 +608,8 @@ def _stored_blocks(
     for position, block in enumerate(stored):
         named = block.get("tool_use_id")
         kind = block.get("type")
-        if not (_is_result_block(kind) and isinstance(named, str)):
+        named = _stored_id(named) if _is_result_block(kind) else None
+        if named is None:
             continue
         same = [call for call in answering if call.pairs_as == named]
         if same:
@@ -661,8 +682,7 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call])
         if emitted == result.tool_call_result_id:
             return result
         return replace(result, tool_call_result_id=emitted)
-    if _is_id(named):
-        used.take(named)
+    used.take(_usable_id(named))
     return result
 
 
