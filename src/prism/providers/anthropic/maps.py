@@ -8,6 +8,7 @@ from typing import Any
 
 from prism import canonical
 from prism._php import data_get, where_not_null
+from prism.cache_marks import report_once, without_cache_marks
 from prism.enums import CacheStability, FinishReason, ToolChoice
 from prism.errors import ErrorCode, PrismError
 from prism.providers.anthropic.cache import (
@@ -16,6 +17,7 @@ from prism.providers.anthropic.cache import (
     PlacedMark,
     cache_control_from,
     hint_ttl,
+    is_tool_result_block,
     with_cache_control,
 )
 from prism.providers.anthropic.replay import replay_content_blocks
@@ -397,6 +399,39 @@ def _mark_last_tool_result(items: list[dict[str, Any]], cache_type: Any) -> None
             return
 
 
+def _replayed_tool_output_without_marks(blocks: list[dict[str, Any]], owner: Any) -> None:
+    """Server and MCP tool results replayed from a stored turn are tool output too.
+
+    Every ``cache_control`` in them goes, the block's own one included (it
+    came with the stored content, not through the cache API); runs before the
+    caller's own mark is applied, so that one is kept. Each block is replaced
+    by its plain copy. The marks are reported once per stored turn, type and
+    ``tool_use_id``, however often the turn is sent (a tool loop sends it on
+    every step), as particle-academy/prism reports them.
+    """
+    for index, block in enumerate(blocks):
+        if not is_tool_result_block(block):
+            continue
+        removed = [0]
+        blocks[index] = without_cache_marks(block, removed)
+        tool_id = block.get("tool_use_id")
+        report_once(
+            owner,
+            str(block.get("type")),
+            _scalar_text(tool_id),
+            removed[0],
+        )
+
+
+def _scalar_text(value: Any) -> str:
+    """A scalar as PHP's ``(string)`` writes it; anything else, empty."""
+    if isinstance(value, bool):
+        return "1" if value else ""
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return ""
+
+
 def _append_assistant(
     message: AssistantMessage, items: list[dict[str, Any]], mark: Mapping[str, Any] | None = None
 ) -> None:
@@ -408,6 +443,7 @@ def _append_assistant(
         # Checked on what is replayed, as prism-ts checks it (G-521).
         refuse_ambiguous_stored_content(content_blocks)
         refuse_role_keys(content_blocks)
+        _replayed_tool_output_without_marks(content_blocks, message)
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return

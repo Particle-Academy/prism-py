@@ -20,8 +20,16 @@ from typing import Any
 
 import pytest
 
-from prism import AssistantMessage, Prism, PrismError, ToolCall, ToolResult, ToolResultMessage
-from prism import UserMessage, canonical
+from prism import (
+    AssistantMessage,
+    Prism,
+    PrismError,
+    ToolCall,
+    ToolResult,
+    ToolResultMessage,
+    UserMessage,
+    canonical,
+)
 from prism.cache_marks import without_cache_marks
 from test_tool_output_marks import (
     ANTHROPIC_OK,
@@ -101,12 +109,19 @@ def test_a_mark_inside_a_to_dict_object_never_reaches_the_wire(
     assert _stripped_lines(caplog) == [_line(1, "tool_result", "call_1")]
 
 
-def test_to_dict_is_asked_once_however_often_the_object_is_held(recorder: Recorder) -> None:
+def test_to_dict_is_asked_once_per_walk_however_often_the_object_is_held(
+    recorder: Recorder,
+) -> None:
     row = Row({"a": 1, "cache_control": dict(_MARK)})
-    body = _send(recorder, ROUTES[5], {"x": row, "y": [row, row]}, "text")
+    removed = [0]
+
+    walked = without_cache_marks({"x": row, "y": [row, row]}, removed)
 
     assert row.calls == 1
-    assert _marks(body) == 0
+    assert walked == {"x": {"a": 1}, "y": [{"a": 1}, {"a": 1}]}
+    # Counted once per place it is sent, as every shared value is.
+    assert removed == [3]
+    assert _marks(_send(recorder, ROUTES[5], {"x": row, "y": [row, row]}, "text")) == 0
 
 
 class _Self:
@@ -282,4 +297,3 @@ def test_a_replayed_tool_result_is_reported_once_across_sends(
             assert _marks(recorder.requests[0].body.decode("utf-8")) == 0  # type: ignore[union-attr]
 
     assert _stripped_lines(caplog) == [_line(1, "web_search_tool_result", "srvtoolu_1")]
-

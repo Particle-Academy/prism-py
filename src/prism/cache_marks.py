@@ -28,6 +28,7 @@ __all__ = [
     "StrippedToolOutputMark",
     "log_dropped_cache_marks",
     "log_tool_output_marks",
+    "report_once",
     "tool_output_line",
     "without_cache_marks",
     "without_tool_output_marks",
@@ -197,6 +198,37 @@ def _is_container(value: Any) -> bool:
     return isinstance(value, (dict, list, tuple))
 
 
+def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any]]) -> Any:
+    """``value`` as the encoder sends it: resolved through ``canonical.json_form``.
+
+    The encoder's own resolver, read until what it gives is JSON-native, so
+    what the walk sees is what is sent. Each object is resolved once per walk
+    (``to_dict`` is asked once, however often the object is held), and kept,
+    with what it gave, in ``resolutions`` until the walk ends, so no id is
+    reused while it runs. An object that resolves to itself, at any remove,
+    or keeps giving new objects past MAX_TOOL_OUTPUT_DEPTH, is refused: the
+    encoder would never finish it.
+    """
+    from prism import canonical
+    from prism.errors import PrismError
+
+    if canonical.is_json_native(value):
+        return value
+    known = resolutions.get(id(value))
+    if known is not None:
+        return known[1]
+    chain = [value]
+    current = canonical.json_form(value)
+    while not canonical.is_json_native(current):
+        if len(chain) >= MAX_TOOL_OUTPUT_DEPTH or any(each is current for each in chain):
+            raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+        chain.append(current)
+        current = canonical.json_form(current)
+    for each in chain:
+        resolutions[id(each)] = (each, current)
+    return current
+
+
 def _counted(values: int) -> int:
     """``values``, refused past MAX_TOOL_OUTPUT_VALUES."""
     from prism.errors import PrismError
@@ -228,6 +260,13 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     never through methods a subclass overrides, and copied as a plain dict or
     list. The original is never written to.
 
+    An object the encoder resolves (``to_dict``) is resolved here by the
+    encoder's own resolver, ``canonical.json_form``, and walked as what it
+    gives; the copy holds only what JSON writes as it is (dict, list, str,
+    int, float, bool, None), so the encoder has nothing left to resolve and
+    sends exactly what was walked. What the encoder cannot write is refused
+    here with its TypeError.
+
     A container reached again in the same walk (shared by two references) is
     not walked again: every reference gets its one stripped copy, its marks and
     its values counted for each. Nothing is kept between walks, so every read
@@ -237,12 +276,16 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     it is, neither walked nor counted (a mark the cache API placed on the block).
 
     Raises PrismError ``invalid_tool_output`` when the output refers to itself
-    or nests deeper than MAX_TOOL_OUTPUT_DEPTH, when it would be more than
+    or nests deeper than MAX_TOOL_OUTPUT_DEPTH (an object that resolves to
+    itself included), when it would be more than
     MAX_TOOL_OUTPUT_VALUES JSON values, or when it holds a float JSON cannot
     write (inf, nan); each with particle-academy/prism's message.
     """
     from prism.errors import PrismError
 
+    # Objects resolved for JSON (``to_dict``), each with what it gave.
+    resolutions: dict[int, tuple[Any, Any]] = {}
+    value = _resolved(value, resolutions)
     if not _is_container(value):
         return _scalar(value)
     # By identity. Every container is reachable from ``value`` for the whole
@@ -263,6 +306,7 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
                 else:
                     frame.marks += 1
                 continue
+            child = _resolved(child, resolutions)
             if not _is_container(child):
                 values = _counted(values + 1)
                 frame.out[key] = _scalar(child)
@@ -298,34 +342,50 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
 
 
 class _ReportedOnce:
-    """Tool results already reported, by identity, held weakly.
+    """What was already reported, per owner (by identity, held weakly) and place.
 
-    A tool result is a mutable dataclass, so it is neither hashable nor
-    comparable by identity in a WeakSet; ids are, while the object lives.
+    An owner is a tool result, or a stored assistant turn whose server tool
+    results are replayed on every send; a place is a block's type and
+    ``tool_use_id``, as particle-academy/prism keys ``reportOnce``. Owners are
+    mutable dataclasses, so neither hashable nor comparable by identity in a
+    WeakSet; ids are, while the object lives.
     """
 
     def __init__(self) -> None:
-        self._seen: dict[int, weakref.ref[Any]] = {}
+        self._seen: dict[int, tuple[weakref.ref[Any], set[str]]] = {}
 
-    def first(self, item: Any) -> bool:
-        """Whether ``item`` is seen here for the first time (and remember it)."""
+    def first(self, item: Any, place: str = "") -> bool:
+        """Whether ``place`` of ``item`` is seen here for the first time (and remember it)."""
         key = id(item)
         held = self._seen.get(key)
-        if held is not None and held() is item:
-            return False
+        if held is not None and held[0]() is item:
+            if place in held[1]:
+                return False
+            held[1].add(place)
+            return True
         try:
-            self._seen[key] = weakref.ref(item, functools.partial(self._forget, key))
+            self._seen[key] = (
+                weakref.ref(item, functools.partial(self._forget, key)),
+                {place},
+            )
         except TypeError:
             # Not weakly referenceable: reported each time rather than never.
             pass
         return True
 
     def _forget(self, key: int, ref: weakref.ref[Any]) -> None:
-        if self._seen.get(key) is ref:
+        held = self._seen.get(key)
+        if held is not None and held[0] is ref:
             del self._seen[key]
 
 
 _reported = _ReportedOnce()
+
+
+def report_once(owner: Any, kind: str, tool_id: str, count: int) -> None:
+    """``log_tool_output_marks`` once per ``owner``, type and id, however often it is sent."""
+    if count and _reported.first(owner, kind + "\0" + tool_id):
+        log_tool_output_marks(count, kind, tool_id)
 
 
 def _field_values(item: Any, cls: type) -> dict[str, Any]:

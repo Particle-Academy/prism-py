@@ -48,6 +48,7 @@ __all__ = [
     "StrippedToolOutputMark",
     "cache_control_from",
     "hint_ttl",
+    "is_tool_result_block",
     "settle_breakpoints",
     "ttl_to_seconds",
     "with_cache_control",
@@ -218,7 +219,7 @@ def _walk(value: Any, section: str) -> Iterator[tuple[dict[str, Any], _Place]]:
         stack.extend(reversed(children))
 
 
-def _is_tool_result(block: Any) -> bool:
+def is_tool_result_block(block: Any) -> bool:
     """A client tool's (``tool_result``) or a server or MCP tool's (``*_tool_result``) block."""
     kind = block.get("type") if isinstance(block, dict) else None
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
@@ -246,7 +247,7 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
         if not isinstance(content, list):
             continue
         for b, block in enumerate(content):
-            if not _is_tool_result(block):
+            if not is_tool_result_block(block):
                 continue
             removed = [0]
             own = isinstance(dict.get(block, "cache_control"), (PlacedMark, DerivedMark))

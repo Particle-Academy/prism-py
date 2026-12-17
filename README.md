@@ -101,8 +101,12 @@ block (`tool_result`, or a server or MCP tool's `*_tool_result`) is stripped
 too. The strip reads each value once into the plain copy that is sent, so
 output that reads differently a second time gets no mark through; a null
 `cache_control` goes too. A tool's string output is text and is sent as it is,
-whatever JSON it holds. None is counted or refused, and your messages are not
-modified. Tool output that refers to itself, nests deeper than 480
+whatever JSON it holds. An object the encoder sends as its `to_dict()` (a
+pandas `DataFrame` among them) is read through the encoder's own resolver and
+walked as what it returns, once per read, so a mark inside one goes too; one
+that resolves to itself is refused like a cycle, and anything the encoder
+cannot write (a dataclass, a non-dict mapping, a set) is never sent. None is
+counted or refused, and your messages are not modified. Tool output that refers to itself, nests deeper than 480
 containers (as particle-academy/prism counts them), or would
 be more than 1,000,000 JSON values (a shared value counted once per place), or
 holds `inf` or `nan`, is refused with
@@ -115,7 +119,8 @@ name, or whose keys a case-insensitive decoder could read differently, is
 refused with `unreplayable_stored_content`, so whether a block is tool output
 never turns on how its type is spelled.
 Every stripped mark is reported as a warning on the `prism` logger, once per
-tool result however often it is sent, as the same line particle-academy/prism
+tool result (or per stored turn, type and id for a replayed block) however
+often it is sent, as the same line particle-academy/prism
 logs:
 `Prism: dropped 2 tool_output cache breakpoint(s) from "tool_result" "call_1" (tool output is data and never places a breakpoint).`
 The type and id are JSON strings with `"` and the backslash escaped, and C0,
