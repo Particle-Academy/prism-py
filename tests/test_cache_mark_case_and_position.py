@@ -303,3 +303,29 @@ def test_each_tool_result_is_read_once_per_call_for_the_body_and_the_report(
     sent = [each for each in _decoded_tool_output(body) if isinstance(each, dict) and "n" in each]
     raw = json.dumps(body)
     assert sent == [{"n": 1}] or '"n": 1' in raw.replace('\\"', '"')
+
+
+@pytest.mark.parametrize("kind", ["tool_use", "server_tool_use", "mcp_tool_use", "odd_use"])
+def test_a_use_block_is_never_a_tool_result_even_with_a_tool_use_id(
+    recorder: Recorder, kind: str
+) -> None:
+    heard: list[Any] = []
+    tool_input = {"cache_control": dict(_MARK), "Cache_Control": 1, "q": [{"CACHE_CONTROL": 2}]}
+    sent = _replayed(
+        recorder,
+        [
+            {
+                "type": kind,
+                "id": "use_1",
+                "tool_use_id": "use_0",
+                "name": "lookup",
+                "input": tool_input,
+                "cache_control": dict(_MARK),
+            }
+        ],
+        heard.extend,
+    )
+
+    assert json.dumps(sent[0]["input"]) == json.dumps(tool_input)
+    assert "cache_control" not in sent[0]
+    assert heard == []
