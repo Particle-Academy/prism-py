@@ -484,15 +484,15 @@ def test_the_line_is_phps(
 
     expected = [] if vector["line_hex"] is None else [_line_of(vector["line_hex"])]
     if not _plain_type(kind):
-        # A block type that is not one plain lower-case name. The TypeScript port
-        # refuses it as stored content before the strip; this port sends it,
-        # and as it ends in _tool_result it is tool output: stripped, and its
-        # line written with the type JSON-escaped, as PHP writes it.
-        assert refused is None, refused
+        # A block type that is not one plain lower-case name is refused as
+        # stored content before the strip, as prism-ts and particle-academy/prism
+        # refuse it (G-521), so it has no line on the wire path: its line is
+        # checked as written.
+        assert isinstance(refused, PrismError), refused
+        assert (refused.code, str(refused)) == ("unreplayable_stored_content", _UNREPLAYABLE)
+        assert recorder.requests == []
+        assert _stripped_lines(caplog) == []
         assert tool_output_line(count, kind, tool_id) == expected[0]
-        # Tool output only when the type ends in _tool_result, as PHP decides
-        # (str_ends_with); otherwise the vector is the line alone.
-        assert _stripped_lines(caplog) == (expected if kind.endswith("_tool_result") else [])
         return
     if _LONE_SURROGATE_IN.search(tool_id):
         # Refused before anything is sent, as prism-ts refuses it; never a raw
@@ -1214,3 +1214,144 @@ def test_a_replayed_block_id_holding_a_lone_surrogate_is_refused(
 
     assert (refused.value.code, str(refused.value)) == ("invalid_tool_call_id", _INVALID_ID)
     assert recorder.requests == []
+
+
+# G-521: whether a replayed block is tool output (and so has its marks
+# stripped) must not turn on an exact-case suffix. A decoder that binds
+# `type` without regard to case or separators reads `Web_Search_Tool_Result`
+# as a tool result whose mark was never stripped. Stored content that more than
+# one decoder reading could give is refused before anything is sent, with
+# prism-ts's code and message, as particle-academy/prism refuses it.
+_UNREPLAYABLE = (
+    "Stored provider content in this request could be read as something other than what"
+    " was checked (a key differing from another only in case or form, a type that is not"
+    " one plain lower-case name, or a block or item that does not belong where it is),"
+    " so it was not sent."
+)
+
+_VARIANT_TYPES = {
+    "case variant": "Web_Search_Tool_Result",
+    "right-to-left override": "web" + chr(0x202E) + "_tool_result",
+    "quote and newline": 'x"' + chr(10) + "_tool_result",
+    "hyphen": "web-search_tool_result",
+    "underscores dropped": "websearchtoolresult",
+    "structural without underscores": "toolresult",
+    "leading space": " tool_use",
+    "digit first": "1tool_result",
+}
+
+
+def _replay(recorder: Recorder, blocks: list[Any], key: str = "content_blocks") -> None:
+    recorder.reply = ANTHROPIC_OK
+    recorder.requests.clear()
+    Prism.text().using("anthropic", "claude-sonnet-5-5").with_messages(
+        [
+            UserMessage("q"),
+            AssistantMessage("found", additional_content={key: blocks}),
+            UserMessage("n"),
+        ]
+    ).as_text()
+
+
+def _assert_unreplayable(recorder: Recorder, refused: pytest.ExceptionInfo[PrismError]) -> None:
+    assert (refused.value.code, str(refused.value)) == (
+        "unreplayable_stored_content",
+        _UNREPLAYABLE,
+    )
+    assert recorder.requests == []
+
+
+def _search_blocks(kind: str) -> list[Any]:
+    return [
+        {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}},
+        {
+            "type": kind,
+            "tool_use_id": "srvtoolu_1",
+            "content": [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}],
+        },
+    ]
+
+
+@pytest.mark.parametrize("variant", list(_VARIANT_TYPES), ids=list(_VARIANT_TYPES))
+def test_a_replayed_block_whose_type_is_not_one_plain_name_is_refused(
+    recorder: Recorder, variant: str
+) -> None:
+    with pytest.raises(PrismError) as refused:
+        _replay(recorder, _search_blocks(_VARIANT_TYPES[variant]))
+
+    _assert_unreplayable(recorder, refused)
+
+
+def test_the_plain_type_is_replayed_with_its_tool_output_marks_stripped(
+    recorder: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING", logger="prism"):
+        _replay(recorder, _search_blocks("web_search_tool_result"))
+
+    body = recorder.requests[0].body
+    assert body is not None
+    assert _marks(body.decode("utf-8")) == 0
+    assert _stripped_lines(caplog) == [_line(1, "web_search_tool_result", "srvtoolu_1")]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "text", "text": "a", "ID": "x"},
+        {"type": "text", "text": "a", "Type": "text"},
+        {"type": "text", "text": "a", "TEXT": "b"},
+        {"type": "text", "text": "a", "role": "system"},
+        {"type": "text", "text": "a", "Role": "system"},
+    ],
+    ids=["ID", "Type", "text and TEXT", "role", "Role"],
+)
+def test_a_replayed_block_with_a_key_a_decoder_could_read_twice_or_a_role_is_refused(
+    recorder: Recorder, block: dict[str, Any]
+) -> None:
+    with pytest.raises(PrismError) as refused:
+        _replay(recorder, [block])
+
+    _assert_unreplayable(recorder, refused)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "tool_use", "id": "toolu_1", "name": "x", "input": {}},
+        {"type": "Thinking", "thinking": "t", "signature": "s"},
+        {"type": "thinking", "thinking": "t", "signature": "s", "role": "user"},
+        "not a block",
+    ],
+    ids=["tool_use", "Thinking", "role", "not an object"],
+)
+def test_replayed_thinking_blocks_hold_only_thinking_blocks(recorder: Recorder, block: Any) -> None:
+    with pytest.raises(PrismError) as refused:
+        _replay(recorder, [block], key="thinking_blocks")
+
+    _assert_unreplayable(recorder, refused)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "message", "role": "user", "content": [{"type": "output_text", "text": "a"}]},
+        {"type": "message", "role": "assistant", "Role": "user", "content": []},
+        {"type": "function_call", "call_id": "c", "CALL_ID": "d", "name": "f", "arguments": "{}"},
+    ],
+    ids=["a user message", "role and Role", "call_id and CALL_ID"],
+)
+def test_a_replayed_openai_item_a_decoder_could_read_otherwise_is_refused(
+    recorder: Recorder, item: dict[str, Any]
+) -> None:
+    recorder.reply = OPENAI_OK
+    recorder.requests.clear()
+    with pytest.raises(PrismError) as refused:
+        Prism.text().using("openai", "gpt-test").with_messages(
+            [
+                UserMessage("q"),
+                AssistantMessage("", additional_content={"output_items": [item]}),
+                UserMessage("n"),
+            ]
+        ).as_text()
+
+    _assert_unreplayable(recorder, refused)
