@@ -424,6 +424,12 @@ def _marks_at_depths(count: int) -> list[Any]:
 
 _LONE_SURROGATE_IN = re.compile("[\ud800-\udfff]")
 
+#: prism-ts's refusal, byte for byte (PrismError.invalidToolCallId()).
+_INVALID_ID = (
+    "A tool call or tool result in this request has an id that is not a string,"
+    " or is empty where an id is required, so it could not be paired."
+)
+
 
 def _plain_type(kind: str) -> bool:
     return re.fullmatch("[a-z_]+", kind) is not None
@@ -489,8 +495,10 @@ def test_the_line_is_phps(
         assert _stripped_lines(caplog) == (expected if kind.endswith("_tool_result") else [])
         return
     if _LONE_SURROGATE_IN.search(tool_id):
-        # Nothing is sent: the id cannot be encoded as UTF-8.
-        assert isinstance(refused, UnicodeEncodeError), refused
+        # Refused before anything is sent, as prism-ts refuses it; never a raw
+        # UnicodeEncodeError from the encoder.
+        assert isinstance(refused, PrismError), refused
+        assert (refused.code, str(refused)) == ("invalid_tool_call_id", _INVALID_ID)
         assert recorder.requests == []
     else:
         assert refused is None, refused
@@ -903,6 +911,22 @@ def test_481_nested_levels_are_refused_as_php_refuses_them(recorder: Recorder, m
     assert sent == 0
 
 
+# Small to build and to encode (about 1 MB of JSON), just over the limit only
+# when a shared value counts once per place: so a count that took it once
+# would send it, and this fails on an assertion rather than on memory.
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_value_referencing_the_next_level_twice_19_deep_is_1048575_values_and_refused(
+    recorder: Recorder, mode: str
+) -> None:
+    node: Any = {"cache_control": {"type": "ephemeral"}}
+    for _ in range(19):
+        node = {"l": node, "r": node}
+    error, sent = _try_send(recorder, node, mode)
+
+    _assert_refused(error, _TOO_LARGE)
+    assert sent == 0
+
+
 @pytest.mark.parametrize("mode", ["text", "stream"])
 def test_a_value_referencing_the_next_level_twice_30_deep_is_refused_at_once(
     recorder: Recorder, mode: str
@@ -910,9 +934,15 @@ def test_a_value_referencing_the_next_level_twice_30_deep_is_refused_at_once(
     import time
     import tracemalloc
 
+    from prism.cache_marks import without_cache_marks
+
     node: Any = {"cache_control": {"type": "ephemeral"}}
     for _ in range(30):
         node = {"l": node, "r": node}
+    # The walk refuses it before any send: if it did not, the send below would
+    # try to encode 2^31 values and fail on memory instead of on this line.
+    with pytest.raises(PrismError, match="more than 1000000 JSON values"):
+        without_cache_marks(node, [0])
     tracemalloc.start()
     started = time.monotonic()
     try:
@@ -1095,3 +1125,92 @@ def test_the_line_escapes_the_set_in_the_type(name: str) -> None:
             f'Prism: dropped 1 tool_output cache breakpoint(s) from "t{_escaped_as(codepoint)}" "id" '
             "(tool output is data and never places a breakpoint)."
         ), hex(codepoint)
+
+
+# Review on 5779e15 / 617c0cc: an id holding a lone surrogate used to escape as
+# a raw UnicodeEncodeError from the encoder. It is no Unicode text, and a
+# decoder that replaces it reads two different such ids as one; refused with
+# prism-ts's code and message before anything is sent, on every provider.
+_HIGH = chr(0xD800)
+_LOW = chr(0xDCFF)
+
+
+def _bad_id_conversations() -> dict[str, list[Message]]:
+    good = "call_1"
+    return {
+        "call and result": _answered_with(f"a{_HIGH}b", f"a{_HIGH}b"),
+        "result only": _answered_with(good, f"x{_LOW}"),
+        "call only": _answered_with(f"{_LOW}y", good),
+    }
+
+
+def _answered_with(call_id: str, result_id: str) -> list[Message]:
+    return [
+        UserMessage("q"),
+        AssistantMessage("", tool_calls=[ToolCall(call_id, "lookup", "{}")]),
+        ToolResultMessage([ToolResult(result_id, "lookup", {}, {"ok": 1})]),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+@pytest.mark.parametrize("where", ["call and result", "result only", "call only"])
+def test_an_id_holding_a_lone_surrogate_is_refused_and_nothing_is_sent(
+    recorder: Recorder, route: Any, mode: str, where: str
+) -> None:
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    recorder.requests.clear()
+    pending = (
+        Prism.text()
+        .using(provider, model, dict(config))
+        .with_messages(_bad_id_conversations()[where])
+    )
+    with pytest.raises(PrismError) as refused:
+        if mode == "stream":
+            for _event in pending.as_stream():
+                pass
+        else:
+            pending.as_text()
+
+    assert (refused.value.code, str(refused.value)) == ("invalid_tool_call_id", _INVALID_ID)
+    assert recorder.requests == []
+
+
+def test_a_tool_call_result_id_holding_a_lone_surrogate_is_refused(recorder: Recorder) -> None:
+    recorder.reply = OPENAI_OK
+    messages = [
+        UserMessage("q"),
+        AssistantMessage(
+            "", tool_calls=[ToolCall("call_1", "lookup", "{}", result_id=f"fc{_HIGH}")]
+        ),
+        ToolResultMessage(
+            [ToolResult("call_1", "lookup", {}, {"ok": 1}, tool_call_result_id=f"fc{_HIGH}")]
+        ),
+    ]
+    with pytest.raises(PrismError) as refused:
+        Prism.text().using("openai", "gpt-test").with_messages(messages).as_text()
+
+    assert (refused.value.code, str(refused.value)) == ("invalid_tool_call_id", _INVALID_ID)
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize("key", ["id", "tool_use_id"])
+def test_a_replayed_block_id_holding_a_lone_surrogate_is_refused(
+    recorder: Recorder, key: str
+) -> None:
+    recorder.reply = ANTHROPIC_OK
+    use = {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}
+    result = {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}
+    (use if key == "id" else result)[key] = f"srvtoolu{_LOW}"
+    with pytest.raises(PrismError) as refused:
+        Prism.text().using("anthropic", "claude-sonnet-5-5").with_messages(
+            [
+                UserMessage("q"),
+                AssistantMessage("found", additional_content={"content_blocks": [use, result]}),
+                UserMessage("n"),
+            ]
+        ).as_text()
+
+    assert (refused.value.code, str(refused.value)) == ("invalid_tool_call_id", _INVALID_ID)
+    assert recorder.requests == []
