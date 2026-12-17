@@ -1597,3 +1597,46 @@ def test_a_cache_control_inside_a_replayed_tool_use_input_is_sent_as_it_is(
     assert body is not None
     blocks = json.loads(body.decode("utf-8"))["messages"][1]["content"]
     assert json.dumps(blocks[0]["input"]) == json.dumps(tool_input)
+
+
+# One fixture, byte-identical in particle-academy/prism, prism-ts, prism-py and
+# prism-parity: the structural key set, the positions each language checks, and
+# the vectors, so the three cannot drift apart.
+_KEYS_FIXTURE = Path(__file__).parent / "fixtures" / "stored-content-keys.json"
+_KEYS_SHA256 = "5430d4b6288adb56917af4ee0795ad153f9cea67bd2da9e13344ab1bd160c0e5"
+
+
+def _keys_fixture() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(_KEYS_FIXTURE.read_bytes().decode("utf-8"))
+    return data
+
+
+def test_the_shared_key_fixture_is_the_pinned_one() -> None:
+    import hashlib
+
+    assert hashlib.sha256(_KEYS_FIXTURE.read_bytes()).hexdigest() == _KEYS_SHA256
+
+
+def test_the_structural_keys_and_positions_are_the_shared_ones() -> None:
+    from prism.providers import message_guards
+
+    fixture = _keys_fixture()
+    assert sorted(message_guards._STRUCTURAL_KEYS) == sorted(fixture["structural"])
+    positions = fixture["positions"]["py"]
+    assert positions["anthropic"] + positions["openai"] == _POSITIONS
+
+
+@pytest.mark.parametrize(
+    "vector", _keys_fixture()["vectors"], ids=[v["why"] for v in _keys_fixture()["vectors"]]
+)
+def test_each_shared_key_vector(vector: dict[str, Any]) -> None:
+    from prism.providers.message_guards import refuse_ambiguous_stored_content
+
+    block = dict.fromkeys(vector["keys"], "text")
+    block.setdefault("type", "text")
+    if vector["refused"]:
+        with pytest.raises(PrismError) as refused:
+            refuse_ambiguous_stored_content([block])
+        assert refused.value.code == "unreplayable_stored_content"
+    else:
+        refuse_ambiguous_stored_content([block])
