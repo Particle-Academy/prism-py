@@ -1,0 +1,579 @@
+"""Every tool call in a request reaches the provider under an id of its own.
+
+Driven by the shared wire-id vectors (tests/fixtures/wire-id-vectors.json, a
+byte copy pinned by hash), through the public send, on every map that carries
+tool-call ids. Every assertion reads the request SENT.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from prism import (
+    AssistantMessage,
+    HttpRequest,
+    HttpResponse,
+    Prism,
+    PrismError,
+    ToolCall,
+    ToolResult,
+    ToolResultMessage,
+    UserMessage,
+    canonical,
+)
+from prism.http import UrllibTransport
+from prism.value_objects import Message
+
+VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
+#: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
+VECTORS_SHA256 = "fa9210962cbd0feb5deb49f3d7ead5dde01bb5cbdcdce04af903e89306b524c1"
+VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
+
+REFUSAL_TEXT = (
+    "Two tool calls or two tool results in this request would be sent with the same id,"
+    " so they could not be told apart."
+)
+
+OPENAI_OK: dict[str, Any] = {
+    "id": "resp_1",
+    "model": "m",
+    "status": "completed",
+    "output": [
+        {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "ok"}],
+        }
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1},
+}
+CHAT_OK: dict[str, Any] = {
+    "id": "c",
+    "model": "m",
+    "choices": [
+        {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+    ],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+}
+ANTHROPIC_OK: dict[str, Any] = {
+    "id": "msg_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "m",
+    "content": [{"type": "text", "text": "ok"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 1, "output_tokens": 1},
+}
+
+#: (name, provider, model, per-call config, reply)
+ROUTES = [
+    ("anthropic", "anthropic", "claude-sonnet-5-5", {}, ANTHROPIC_OK),
+    ("openai-responses", "openai", "gpt-test", {}, OPENAI_OK),
+    ("openai-chat", "openai", "gpt-test", {"api_format": "chat_completions"}, CHAT_OK),
+    ("mistral", "mistral", "mistral-large-latest", {}, CHAT_OK),
+]
+GENERIC = [route for route in ROUTES if route[0] != "mistral"]
+ROUTE = {route[0]: route for route in ROUTES}
+
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.requests: list[HttpRequest] = []
+        self.reply: dict[str, Any] = CHAT_OK
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.requests.append(request)
+        return HttpResponse(status=200, body=canonical.encode(self.reply).encode("utf-8"))
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorder]:
+    recording = Recorder()
+
+    def send(self: UrllibTransport, request: HttpRequest) -> HttpResponse:
+        return recording.send(request)
+
+    monkeypatch.setattr(UrllibTransport, "send", send)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"):
+        monkeypatch.setenv(name, "k")
+    yield recording
+
+
+def _send(recorder: Recorder, route: Any, messages: list[Message]) -> dict[str, Any]:
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    recorder.requests.clear()
+    Prism.text().using(provider, model, dict(config)).with_messages(messages).as_text()
+    assert len(recorder.requests) == 1
+    body = recorder.requests[0].body
+    assert body is not None
+    decoded: dict[str, Any] = json.loads(body.decode("utf-8"))
+    return decoded
+
+
+def _refused(recorder: Recorder, route: Any, messages: list[Message]) -> PrismError:
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    recorder.requests.clear()
+    with pytest.raises(PrismError) as raised:
+        Prism.text().using(provider, model, dict(config)).with_messages(messages).as_text()
+    assert recorder.requests == []
+    return raised.value
+
+
+# ---------------------------------------------------------------------------
+# vectors as core messages, and the wire read back
+# ---------------------------------------------------------------------------
+
+
+def _messages(vector_messages: list[dict[str, Any]], *, responses: bool) -> list[Message]:
+    """A vector's abstract messages as core messages, after one user turn.
+
+    A Responses call with no ``call_id`` is given its id as its call id (a call
+    whose result id equals its id keeps the two equal). On Responses, a
+    vector's result names a call with a ``call_id`` by that call id.
+    """
+    named_by_call_id = {
+        call["call_id"]
+        for message in vector_messages
+        for call in message.get("tool_calls", [])
+        if "call_id" in call
+    }
+    messages: list[Message] = [UserMessage("q")]
+    for message in vector_messages:
+        if message["role"] == "assistant":
+            calls = [
+                ToolCall(
+                    call["id"],
+                    call["name"],
+                    dict(call["arguments"]),
+                    result_id=call.get("call_id", call["id"] if responses else None),
+                )
+                for call in message["tool_calls"]
+            ]
+            extra = (
+                {"content_blocks": [dict(block) for block in message["content_blocks"]]}
+                if "content_blocks" in message
+                else {}
+            )
+            messages.append(AssistantMessage("", tool_calls=calls, additional_content=extra))
+        else:
+            results = []
+            for result in message["results"]:
+                by_call_id = responses and result["id"] in named_by_call_id
+                results.append(
+                    ToolResult(
+                        result["id"],
+                        "weather",
+                        {},
+                        result["content"],
+                        tool_call_result_id=result["id"] if by_call_id else None,
+                    )
+                )
+            messages.append(ToolResultMessage(results))
+    return messages
+
+
+def _expected(vector: dict[str, Any], route_name: str) -> list[tuple[Any, ...]]:
+    """The vector's expected wire ids, in order, as the route sends them."""
+    out: list[tuple[Any, ...]] = []
+    for message in vector["expected"]["sent"]:
+        if message["role"] == "assistant":
+            calls = message["tool_calls"]
+            if route_name == "anthropic" and "content_blocks" in message:
+                calls = message["content_blocks"]
+            for call in calls:
+                if route_name == "openai-responses":
+                    out.append(("call", call["id"], call.get("call_id", call["id"])))
+                else:
+                    out.append(("call", call["id"]))
+        else:
+            for result in message["results"]:
+                if route_name == "openai-responses":
+                    out.append(("result", result.get("call_id", result["id"]), result["content"]))
+                else:
+                    out.append(("result", result["id"], result["content"]))
+    return out
+
+
+def _sent(body: dict[str, Any], route_name: str) -> list[tuple[Any, ...]]:
+    """Every call and result id the body carries, in order."""
+    out: list[tuple[Any, ...]] = []
+    if route_name == "anthropic":
+        for turn in body["messages"]:
+            for block in turn["content"] if isinstance(turn["content"], list) else []:
+                if block.get("type") == "tool_use":
+                    out.append(("call", block["id"]))
+                elif block.get("type") == "tool_result":
+                    out.append(("result", block["tool_use_id"], block["content"]))
+    elif route_name == "openai-responses":
+        for item in body["input"]:
+            if item.get("type") == "function_call":
+                out.append(("call", item["id"], item["call_id"]))
+            elif item.get("type") == "function_call_output":
+                out.append(("result", item["call_id"], item["output"]))
+    else:
+        for turn in body["messages"]:
+            if turn["role"] == "assistant":
+                out.extend(("call", call["id"]) for call in turn.get("tool_calls", []))
+            elif turn["role"] == "tool":
+                out.append(("result", turn["tool_call_id"], turn["content"]))
+    return out
+
+
+def _for_route(vector: dict[str, Any], route_name: str) -> None:
+    """A vector whose calls carry a call id names them by it: Responses only."""
+    if route_name != "openai-responses" and any(
+        "call_id" in call
+        for message in vector["messages"]
+        for call in message.get("tool_calls", [])
+    ):
+        pytest.skip("a Responses call id; results name the call by it")
+
+
+def _ids(sent: list[tuple[Any, ...]], kind: str) -> list[Any]:
+    return [entry[1] for entry in sent if entry[0] == kind]
+
+
+SENT = [vector for vector in VECTORS["vectors"] if "sent" in vector["expected"]]
+REFUSED = [vector for vector in VECTORS["vectors"] if "refused" in vector["expected"]]
+
+
+def test_the_vectors_are_the_pinned_copy() -> None:
+    assert hashlib.sha256(VECTORS_PATH.read_bytes()).hexdigest() == VECTORS_SHA256
+    assert VECTORS["format"] == "harness-wire-ids-v1"
+    assert len(SENT) + len(REFUSED) == len(VECTORS["vectors"])
+    assert {vector["id"] for vector in REFUSED} >= {
+        "fewer-results-than-calls",
+        "more-results-than-calls",
+        "late-result",
+    }
+
+
+@pytest.mark.parametrize("vector", SENT, ids=[vector["id"] for vector in SENT])
+@pytest.mark.parametrize("route", GENERIC, ids=[route[0] for route in GENERIC])
+def test_every_vector_is_sent_under_its_wire_ids(
+    recorder: Recorder, route: Any, vector: dict[str, Any]
+) -> None:
+    _for_route(vector, route[0])
+    responses = route[0] == "openai-responses"
+    body = _send(recorder, route, _messages(vector["messages"], responses=responses))
+    sent = _sent(body, route[0])
+
+    assert sent == _expected(vector, route[0])
+    calls = _ids(sent, "call")
+    assert len(calls) == len(set(calls))
+
+
+@pytest.mark.parametrize("vector", REFUSED, ids=[vector["id"] for vector in REFUSED])
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_ambiguous_pairing_is_refused_and_nothing_is_sent(
+    recorder: Recorder, route: Any, vector: dict[str, Any]
+) -> None:
+    _for_route(vector, route[0])
+    responses = route[0] == "openai-responses"
+    error = _refused(recorder, route, _messages(vector["messages"], responses=responses))
+
+    assert error.code == vector["expected"]["refused"] == "duplicate_tool_call_id"
+    assert error.message == REFUSAL_TEXT
+    for leaked in ("c1", "c2", "Paris", "Rome", "weather"):
+        assert leaked not in str(error)
+
+
+# ---------------------------------------------------------------------------
+# Mistral: nine characters of [a-zA-Z0-9] for a renamed id
+# ---------------------------------------------------------------------------
+
+
+def _mistral_candidate(original: str, n: int) -> str:
+    digest = hashlib.sha256((original + "\n" + str(n)).encode("utf-8")).digest()
+    return "".join(DIGITS[digest[i] % 62] for i in range(9))
+
+
+def test_the_mistral_candidates_are_the_pinned_ones() -> None:
+    pinned = VECTORS["mistral"]
+    assert pinned["alphabet"] == DIGITS
+    for each in pinned["candidates"]:
+        assert _mistral_candidate(each["id"], each["n"]) == each["candidate"]
+
+
+@pytest.mark.parametrize("vector", SENT, ids=[vector["id"] for vector in SENT])
+def test_every_vector_reaches_mistral_with_unique_ids_it_accepts(
+    recorder: Recorder, vector: dict[str, Any]
+) -> None:
+    _for_route(vector, "mistral")
+    body = _send(recorder, ROUTE["mistral"], _messages(vector["messages"], responses=False))
+    sent = _sent(body, "mistral")
+    expected = _expected(vector, "openai-chat")
+
+    # The same pairing as every other map, under Mistral's own renamed form.
+    assert [entry[0] for entry in sent] == [entry[0] for entry in expected]
+    assert [entry[2:] for entry in sent] == [entry[2:] for entry in expected]
+    to_mistral: dict[Any, Any] = {}
+    originals = {
+        call["id"] for message in vector["messages"] for call in message.get("tool_calls", [])
+    }
+    for got, want in zip(sent, expected, strict=True):
+        assert to_mistral.setdefault(want[1], got[1]) == got[1]
+        if want[1] in originals and got[0] == "call" and got[1] == want[1]:
+            continue
+        if got[1] != want[1]:
+            assert len(got[1]) == 9
+            assert all(char in DIGITS for char in got[1])
+    calls = _ids(sent, "call")
+    assert len(calls) == len(set(calls))
+    assert len(set(to_mistral.values())) == len(to_mistral)
+
+
+def test_the_pinned_mistral_bump_vector(recorder: Recorder) -> None:
+    bump = VECTORS["mistral"]["bump"]
+    body = _send(recorder, ROUTE["mistral"], _messages(bump["messages"], responses=False))
+    want = [call["id"] for call in bump["expected"]["sent"][0]["tool_calls"]]
+
+    assert _ids(_sent(body, "mistral"), "call") == want
+
+
+def _turns(ids: list[list[str]]) -> list[Message]:
+    """One assistant message per list of call ids, each answered in order."""
+    messages: list[Message] = [UserMessage("q")]
+    for turn, calls in enumerate(ids):
+        messages.append(
+            AssistantMessage(
+                "",
+                tool_calls=[
+                    ToolCall(each, "weather", {"turn": turn, "at": at})
+                    for at, each in enumerate(calls)
+                ],
+            )
+        )
+        messages.append(
+            ToolResultMessage(
+                [ToolResult(each, "weather", {}, f"r{turn}.{at}") for at, each in enumerate(calls)]
+            )
+        )
+    return messages
+
+
+@pytest.mark.parametrize(
+    ("ids", "want"),
+    [
+        ([["c1", "c1", "c1"]], ["c1", "DoITu53LA", "W9CblLicv"]),
+        ([["0"], ["0"], ["0"]], ["0", "utbLqBbFY", "W2VmybhF4"]),
+        ([["call.x"], ["call.x"]], ["call.x", "7SRjhKwqp"]),
+    ],
+)
+def test_mistral_renames_a_repeat_to_its_nine_character_form(
+    recorder: Recorder, ids: list[list[str]], want: list[str]
+) -> None:
+    sent = _sent(_send(recorder, ROUTE["mistral"], _turns(ids)), "mistral")
+
+    assert _ids(sent, "call") == want
+    assert _ids(sent, "result") == want
+
+
+def test_two_long_ids_sharing_a_prefix_reach_mistral_as_distinct_ids(recorder: Recorder) -> None:
+    first = "x" * 40 + "_first"
+    other = "x" * 40 + "_other"
+    sent = _sent(
+        _send(recorder, ROUTE["mistral"], _turns([[first, other], [first, other]])), "mistral"
+    )
+    calls = _ids(sent, "call")
+
+    assert calls[:2] == [first, other]
+    assert calls[2] == _mistral_candidate(first, 1)
+    assert calls[3] == _mistral_candidate(other, 1)
+    assert len(set(calls)) == 4
+    assert _ids(sent, "result") == calls
+
+
+# ---------------------------------------------------------------------------
+# provider shapes: the xAI "0" pattern, call_0 per turn, same-message pairs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", GENERIC, ids=[route[0] for route in GENERIC])
+def test_every_call_id_zero_reaches_the_provider_under_its_own_id(
+    recorder: Recorder, route: Any
+) -> None:
+    sent = _sent(_send(recorder, route, _turns([["0", "0"], ["0"], ["0", "0"]])), route[0])
+    calls = _ids(sent, "call")
+
+    assert calls == ["0", "0_1", "0_2", "0_3", "0_4"]
+    assert _ids(sent, "result") == calls
+    # Each result is its own call's, in order.
+    assert [entry[-1] for entry in sent if entry[0] == "result"] == [
+        "r0.0",
+        "r0.1",
+        "r1.0",
+        "r2.0",
+        "r2.1",
+    ]
+
+
+@pytest.mark.parametrize("route", GENERIC, ids=[route[0] for route in GENERIC])
+def test_call_0_on_every_turn_is_renamed_per_turn(recorder: Recorder, route: Any) -> None:
+    sent = _sent(_send(recorder, route, _turns([["call_0"], ["call_0"], ["call_0"]])), route[0])
+
+    assert _ids(sent, "call") == ["call_0", "call_0_1", "call_0_2"]
+    assert _ids(sent, "result") == ["call_0", "call_0_1", "call_0_2"]
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_call_with_no_result_yet_is_sent_and_not_refused(recorder: Recorder, route: Any) -> None:
+    messages: list[Message] = [
+        *_turns([["c1"]]),
+        AssistantMessage("", tool_calls=[ToolCall("c1", "weather", {"city": "Rome"})]),
+    ]
+    calls = _ids(_sent(_send(recorder, route, messages), route[0]), "call")
+
+    assert calls[0] == "c1"
+    assert len(calls) == len(set(calls)) == 2
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_two_results_for_one_unseen_id_are_refused(recorder: Recorder, route: Any) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        ToolResultMessage(
+            [ToolResult("c9", "weather", {}, "a"), ToolResult("c9", "weather", {}, "b")]
+        ),
+    ]
+    error = _refused(recorder, route, messages)
+
+    assert error.code == "duplicate_tool_call_id"
+    assert "c9" not in str(error)
+
+
+# ---------------------------------------------------------------------------
+# stored provider content
+# ---------------------------------------------------------------------------
+
+
+def test_a_replayed_responses_item_takes_its_wire_ids(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage(
+            "", tool_calls=[ToolCall("fc_1", "weather", {"city": "Paris"}, result_id="call_1")]
+        ),
+        ToolResultMessage(
+            [ToolResult("fc_1", "weather", {}, "Sunny", tool_call_result_id="call_1")]
+        ),
+        AssistantMessage(
+            "",
+            tool_calls=[ToolCall("fc_1", "weather", {"city": "Rome"}, result_id="call_1")],
+            additional_content={
+                "output_items": [
+                    {
+                        "type": "function_call",
+                        "id": "fc_1",
+                        "call_id": "call_1",
+                        "name": "weather",
+                        "arguments": '{"city":"Rome"}',
+                    }
+                ]
+            },
+        ),
+        ToolResultMessage(
+            [ToolResult("fc_1", "weather", {}, "Rainy", tool_call_result_id="call_1")]
+        ),
+    ]
+    stored = json.dumps(messages[3].additional_content)  # type: ignore[attr-defined]
+    sent = _sent(_send(recorder, ROUTE["openai-responses"], messages), "openai-responses")
+
+    assert sent == [
+        ("call", "fc_1", "call_1"),
+        ("result", "call_1", "Sunny"),
+        ("call", "fc_1_1", "call_1_1"),
+        ("result", "call_1_1", "Rainy"),
+    ]
+    # Only the copy sent changes.
+    assert json.dumps(messages[3].additional_content) == stored  # type: ignore[attr-defined]
+
+
+def test_a_server_tool_result_in_a_replayed_turn_keeps_its_call(recorder: Recorder) -> None:
+    blocks = [
+        {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"q": "a"}},
+        {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []},
+        {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"q": "b"}},
+        {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []},
+        {"type": "text", "text": "done"},
+    ]
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("done", additional_content={"content_blocks": blocks}),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["anthropic"], messages)
+    content = body["messages"][1]["content"]
+
+    assert [block.get("id") or block.get("tool_use_id") for block in content[:4]] == [
+        "s1",
+        "s1",
+        "s1_1",
+        "s1_1",
+    ]
+    assert blocks[2]["id"] == "s1"
+
+
+# ---------------------------------------------------------------------------
+# prefix stability and idempotence
+# ---------------------------------------------------------------------------
+
+
+def _section(body: dict[str, Any], route_name: str) -> list[Any]:
+    return list(body["input"] if route_name == "openai-responses" else body["messages"])
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_request_k_is_sent_again_unchanged_inside_request_k_plus_1(
+    recorder: Recorder, route: Any
+) -> None:
+    history = _turns([["0", "0"], ["0"], ["c1", "0"], ["c1"]])
+    previous: list[Any] | None = None
+    for end in range(3, len(history) + 1, 2):
+        section = _section(_send(recorder, route, history[:end]), route[0])
+        if previous is not None:
+            assert section[: len(previous)] == previous
+        previous = section
+
+
+@pytest.mark.parametrize("vector", SENT, ids=[vector["id"] for vector in SENT])
+@pytest.mark.parametrize("route", GENERIC, ids=[route[0] for route in GENERIC])
+def test_ids_already_unique_are_sent_unchanged(
+    recorder: Recorder, route: Any, vector: dict[str, Any]
+) -> None:
+    """The wire ids, stored as they were sent, are sent again byte for byte."""
+    _for_route(vector, route[0])
+    responses = route[0] == "openai-responses"
+    first = _send(recorder, route, _messages(vector["messages"], responses=responses))
+
+    rewired: list[dict[str, Any]] = []
+    for given, sent in zip(vector["messages"], vector["expected"]["sent"], strict=True):
+        copy = json.loads(json.dumps(given))
+        if given["role"] == "assistant":
+            for call, wire in zip(copy["tool_calls"], sent["tool_calls"], strict=True):
+                call["id"] = wire["id"]
+                if "call_id" in call:
+                    call["call_id"] = wire["call_id"]
+            for block, wire in zip(
+                copy.get("content_blocks", []), sent.get("content_blocks", []), strict=True
+            ):
+                block["id"] = wire["id"]
+        else:
+            for result, wire in zip(copy["results"], sent["results"], strict=True):
+                result["id"] = wire.get("call_id", wire["id"]) if responses else wire["id"]
+        rewired.append(copy)
+
+    again = _send(recorder, route, _messages(rewired, responses=responses))
+
+    assert canonical.encode(again) == canonical.encode(first)
