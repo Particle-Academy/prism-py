@@ -59,6 +59,9 @@ class ErrorCode(str, Enum):
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
     #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).
     INVALID_PROMPT_CACHE_OPTION = "invalid_prompt_cache_option"
+    #: Replayed stored provider content a decoder could read as something other
+    #: than what was checked, refused as prism-ts refuses it (G-521).
+    UNREPLAYABLE_STORED_CONTENT = "unreplayable_stored_content"
     #: A tool call or tool result id that is no Unicode text (a lone surrogate),
     #: refused before anything is sent, as prism-ts refuses it (G-391.2).
     INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
@@ -188,6 +191,17 @@ class PrismError(Exception):
             ErrorCode.INVALID_TOOL_OUTPUT,
             f"Prism: tool output nests deeper than {max_depth} levels, or refers to itself,"
             " so it cannot be sent.",
+        )
+
+    @classmethod
+    def unreplayable_stored_content(cls) -> PrismError:
+        """prism-ts's refusal (PrismError.unreplayableStoredContent()), word for word."""
+        return cls(
+            ErrorCode.UNREPLAYABLE_STORED_CONTENT,
+            "Stored provider content in this request could be read as something other than"
+            " what was checked (a key differing from another only in case or form, a type"
+            " that is not one plain lower-case name, or a block or item that does not belong"
+            " where it is), so it was not sent.",
         )
 
     @classmethod

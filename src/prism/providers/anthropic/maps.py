@@ -20,9 +20,11 @@ from prism.providers.anthropic.cache import (
 )
 from prism.providers.anthropic.replay import replay_content_blocks
 from prism.providers.message_guards import (
+    refuse_ambiguous_stored_content,
     refuse_invalid_tool_call_ids,
     refuse_non_system_prompts,
     refuse_reserved_attributes,
+    refuse_role_keys,
 )
 from prism.tool import Tool
 from prism.value_objects import ToolCall
@@ -400,7 +402,12 @@ def _append_assistant(
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
+        if not all(isinstance(block, Mapping) for block in replay):
+            raise PrismError.unreplayable_stored_content()
         content_blocks = replay_content_blocks(replay)
+        # Checked on what is replayed, as prism-ts checks it (G-521).
+        refuse_ambiguous_stored_content(content_blocks)
+        refuse_role_keys(content_blocks)
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return
@@ -412,7 +419,18 @@ def _append_assistant(
     # it on a tool-use turn with thinking on, and refuses a thinking block that
     # has no signature, so without both it is left out (G-57).
     if isinstance(message.additional_content.get("thinking_blocks"), list):
-        content.extend(message.additional_content["thinking_blocks"])
+        # Replayed as stored, so only what may be there: thinking and
+        # redacted_thinking blocks. Anything else (a tool_use, a tool_result)
+        # would reach the provider without any check.
+        stored = message.additional_content["thinking_blocks"]
+        if not all(
+            isinstance(block, Mapping) and block.get("type") in ("thinking", "redacted_thinking")
+            for block in stored
+        ):
+            raise PrismError.unreplayable_stored_content()
+        refuse_ambiguous_stored_content(stored)
+        refuse_role_keys(stored)
+        content.extend(stored)
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 

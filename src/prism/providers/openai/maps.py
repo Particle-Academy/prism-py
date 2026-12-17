@@ -10,6 +10,7 @@ from prism._php import data_get, is_truthy, strval
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.message_guards import (
+    refuse_ambiguous_stored_content,
     refuse_invalid_tool_call_ids,
     refuse_non_system_prompts,
     refuse_reserved_attributes,
@@ -152,6 +153,9 @@ def _map_document(document: Document) -> dict[str, Any]:
 def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
+        stored = replayable_items(replay)
+        # Checked on what is replayed, as prism-ts checks it (G-521).
+        refuse_ambiguous_stored_content(stored)
         # The same replay every other path sends for unusable arguments.
         return [
             {
@@ -162,7 +166,7 @@ def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
             }
             if item.get("type") == "function_call"
             else item
-            for item in replayable_items(replay)
+            for item in stored
         ]
     mapped: list[dict[str, Any]] = []
 

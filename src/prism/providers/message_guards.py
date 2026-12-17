@@ -13,6 +13,13 @@ prism-ts 0.13.0, code and key list alike:
 - Anything but a :class:`SystemMessage` among the system prompts (only possible
   past the types) is refused with ``unknown_message_type``, rather than sent as
   the message it was, or read for its text into the system prompt.
+- Replayed stored content (Anthropic ``content_blocks`` and
+  ``thinking_blocks``, OpenAI ``output_items``) that a lenient decoder could
+  read differently from what the checks here read is refused with
+  ``unreplayable_stored_content``: a type that is not one plain lower-case
+  name or is a variant of a structural type, two keys that fold alike, a key
+  that folds to a structural key without being it, and a stored message item
+  whose role is not ``assistant`` (G-521).
 - A tool call or tool result id (a replayed stored block's ``id``,
   ``tool_use_id`` or ``call_id`` too) holding a lone surrogate is refused with
   ``invalid_tool_call_id``, as prism-ts refuses it: it is no Unicode text, it
@@ -36,9 +43,12 @@ from prism.value_objects.messages import (
 
 __all__ = [
     "RESERVED_ATTRIBUTES",
+    "STRUCTURAL_TYPES",
+    "refuse_ambiguous_stored_content",
     "refuse_invalid_tool_call_ids",
     "refuse_non_system_prompts",
     "refuse_reserved_attributes",
+    "refuse_role_keys",
 ]
 
 #: Matched after NFKC normalisation and lower-casing, as decoders that match
@@ -120,3 +130,117 @@ def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
         if any(_not_unicode(each) for each in ids):
             raise PrismError.invalid_tool_call_id()
     return checked
+
+
+#: The keys a replayed block or item is paired and typed by, on any provider.
+_STRUCTURAL_KEYS = frozenset(
+    {
+        "id",
+        "call_id",
+        "type",
+        "input",
+        "arguments",
+        "name",
+        "tool_use_id",
+        "content",
+        "output",
+        "role",
+    }
+)
+
+#: The block and item types that carry a tool call or result id the pairing
+#: reads, or that hold or answer a call: Anthropic ``tool_use``,
+#: ``tool_result``, ``server_tool_use``, ``mcp_tool_use``, ``mcp_tool_result``
+#: and every server tool's ``*_tool_result``; OpenAI Responses
+#: ``function_call`` and ``function_call_output``. prism-ts's list, the same.
+STRUCTURAL_TYPES = (
+    "tool_use",
+    "tool_result",
+    "server_tool_use",
+    "mcp_tool_use",
+    "mcp_tool_result",
+    "web_search_tool_result",
+    "web_fetch_tool_result",
+    "code_execution_tool_result",
+    "bash_code_execution_tool_result",
+    "text_editor_code_execution_tool_result",
+    "function_call",
+    "function_call_output",
+)
+
+
+def _bare(kind: str) -> str:
+    """A type as a decoder binding it to an enum without regard to separators reads it."""
+    return kind.replace("_", "").replace("-", "")
+
+
+_STRUCTURAL_BARE = frozenset(_bare(kind) for kind in STRUCTURAL_TYPES)
+_LOWER = frozenset("abcdefghijklmnopqrstuvwxyz")
+_PLAIN = _LOWER | frozenset("0123456789_")
+
+
+def _plain_name(kind: str) -> bool:
+    """``[a-z][a-z0-9_]*``, by character scan (no pattern over untrusted text)."""
+    return kind != "" and kind[0] in _LOWER and all(char in _PLAIN for char in kind)
+
+
+def _unambiguous_type(kind: Any) -> bool:
+    """Whether a replayed block's or item's ``type`` is one only one decoder reading can give.
+
+    A string of lower-case letters, digits and underscores starting with a
+    letter, and not a variant of a structural type (one that becomes a
+    structural type once underscores are dropped, or ends like ``tool_use`` or
+    ``tool_result`` without their underscores, without being it). Decoders that
+    bind ``type`` to an enum read ``ToolUse``, ``tooluse``, `` tool_use`` and
+    ``1`` alike, as the one type the checks here compare exactly.
+    """
+    if not isinstance(kind, str) or not _plain_name(kind):
+        return False
+    if kind in STRUCTURAL_TYPES:
+        return True
+    stripped = _bare(kind)
+    if stripped in _STRUCTURAL_BARE:
+        return False
+    if stripped.endswith("tooluse") and not kind.endswith("_tool_use"):
+        return False
+    return not (stripped.endswith("toolresult") and not kind.endswith("_tool_result"))
+
+
+def refuse_ambiguous_stored_content(objects: Iterable[Any]) -> None:
+    """Refuse replayed stored blocks or items a lenient decoder could read differently.
+
+    prism-ts's ``refuseAmbiguousStoredContent``, rule for rule: two keys of one
+    object that fold alike (NFKC, lower case), or a key that folds to a
+    structural key without being it (``ID``, ``CALL_ID``, ``Type``); a ``type``
+    that is not a plain lower-case name, or is a variant of a structural type;
+    on a stored message item, a ``role`` other than ``assistant``. Checked on
+    the top level of each block or item, where every id, type and input the
+    pairing reads lives.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    for item in objects:
+        if not isinstance(item, Mapping):
+            raise PrismError.unreplayable_stored_content()
+        seen: set[str] = set()
+        for key in dict.keys(item) if isinstance(item, dict) else item.keys():
+            if not isinstance(key, str):
+                raise PrismError.unreplayable_stored_content()
+            form = _folded(key)
+            if form in seen or (form in _STRUCTURAL_KEYS and key != form):
+                raise PrismError.unreplayable_stored_content()
+            seen.add(form)
+        kind = item.get("type")
+        if not _unambiguous_type(kind):
+            raise PrismError.unreplayable_stored_content()
+        if kind == "message" and "role" in item and item.get("role") != "assistant":
+            raise PrismError.unreplayable_stored_content()
+
+
+def refuse_role_keys(blocks: Iterable[Mapping[str, Any]]) -> None:
+    """A stored Anthropic block never carries a ``role``: roles belong to messages.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    if any("role" in block for block in blocks):
+        raise PrismError.unreplayable_stored_content()
