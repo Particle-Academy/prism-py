@@ -13,6 +13,7 @@ from prism.errors import ErrorCode, PrismError
 from prism.providers.anthropic.cache import (
     UNCACHEABLE_TYPES,
     DerivedMark,
+    PlacedMark,
     cache_control_from,
     hint_ttl,
     with_cache_control,
@@ -214,7 +215,10 @@ def map_messages(
     volatile_seen = False
 
     for message in replayable_messages(messages):
-        mark = cache_control_from(message) if isinstance(message, _MARKABLE) else None
+        explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
+        # Tagged as placed through the cache API, so a tool-result block's own
+        # mark is told apart from one inside tool output.
+        mark = None if explicit is None else PlacedMark(explicit)
         before = (len(items), len(items[-1]["content"]) if items else 0)
 
         if isinstance(message, SystemMessage):
@@ -377,7 +381,7 @@ def _mark_last_tool_result(items: list[dict[str, Any]], cache_type: Any) -> None
             and isinstance(content[0], Mapping)
             and content[0].get("type") == "tool_result"
         ):
-            content[-1] = {**content[-1], "cache_control": {"type": cache_type}}
+            content[-1] = {**content[-1], "cache_control": PlacedMark({"type": cache_type})}
             return
 
 

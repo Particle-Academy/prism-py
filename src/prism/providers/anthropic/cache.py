@@ -38,6 +38,7 @@ __all__ = [
     "UNCACHEABLE_TYPES",
     "DerivedMark",
     "DroppedBreakpoint",
+    "PlacedMark",
     "cache_control_from",
     "hint_ttl",
     "settle_breakpoints",
@@ -65,15 +66,25 @@ class DerivedMark(dict[str, Any]):
     """
 
 
+class PlacedMark(dict[str, Any]):
+    """An explicit ``cache_control`` value the cache API placed on a message.
+
+    Tagged so that a tool-result block's own mark is known to be the caller's
+    rather than tool output's. Replaced by a plain dict before the body leaves
+    :func:`settle_breakpoints`, so the tag never reaches the wire.
+    """
+
+
 @dataclass(frozen=True)
 class DroppedBreakpoint:
     """A breakpoint that was not sent, and why."""
 
-    #: ``derived`` or ``automatic``. An explicit mark is never dropped.
+    #: ``derived`` or ``automatic``, or ``tool_output`` for a mark that arrived
+    #: inside what a tool returned. An explicit mark is never dropped.
     kind: str
     #: Where it was: ``tools.2``, ``system.0``, ``messages.5.content.1`` or ``cache_control``.
     location: str
-    #: ``last_block_ttl``, ``ttl_order`` or ``breakpoint_limit``.
+    #: ``last_block_ttl``, ``ttl_order``, ``breakpoint_limit`` or ``tool_output``.
     rule: str
 
 
@@ -193,6 +204,100 @@ def _walk(value: Any, path: str) -> Iterator[tuple[dict[str, Any], str]]:
         stack.extend(reversed(children))
 
 
+def _is_tool_result(block: Any) -> bool:
+    """A client tool's (``tool_result``) or a server or MCP tool's (``*_tool_result``) block."""
+    kind = block.get("type") if isinstance(block, dict) else None
+    return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
+
+
+def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
+    """Tool output is DATA (G-391.2).
+
+    Every ``cache_control`` inside a tool-result block of the messages is
+    removed before the wire and reported as ``tool_output``: never counted and
+    never a refusal, so what a tool returned cannot spend the caller's
+    breakpoints or get a conversation refused. The block's OWN mark is kept
+    only when the cache API placed it (a :class:`PlacedMark` or
+    :class:`DerivedMark`); one that arrived with stored content is stripped.
+
+    The block is replaced in its message's content by a deep copy: the dicts
+    inside a replayed block are the caller's (the replay copy is shallow), and
+    are never written to.
+    """
+    stripped: list[DroppedBreakpoint] = []
+
+    def holds_mark(value: Any) -> bool:
+        # Iterative, as _walk: deeply nested stored content must not exhaust the stack.
+        stack = [value]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, dict):
+                if current.get("cache_control") is not None:
+                    return True
+                stack.extend(current.values())
+            elif isinstance(current, list):
+                stack.extend(current)
+        return False
+
+    def clean(value: Any, where: str) -> Any:
+        # An iterative deep copy without any cache_control key, in document order.
+        root: list[Any] = [None]
+        stack: list[tuple[Any, Any, Any, str]] = [(value, root, 0, where)]
+        while stack:
+            current, parent, slot, path = stack.pop()
+            if isinstance(current, dict):
+                copy: dict[str, Any] = {}
+                parent[slot] = copy
+                children: list[tuple[Any, Any, Any, str]] = []
+                for key, item in current.items():
+                    if key == "cache_control":
+                        if item is not None:
+                            stripped.append(DroppedBreakpoint("tool_output", path, "tool_output"))
+                        continue
+                    copy[key] = None
+                    children.append((item, copy, key, f"{path}.{key}"))
+                stack.extend(reversed(children))
+            elif isinstance(current, list):
+                items: list[Any] = [None] * len(current)
+                parent[slot] = items
+                stack.extend(
+                    reversed([(item, items, i, f"{path}.{i}") for i, item in enumerate(current)])
+                )
+            else:
+                parent[slot] = current
+        return root[0]
+
+    for m, message in enumerate(body.get("messages") or []):
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for b, block in enumerate(content):
+            if not _is_tool_result(block):
+                continue
+            where = f"messages.{m}.content.{b}"
+            own = block.get("cache_control")
+            placed = isinstance(own, (PlacedMark, DerivedMark))
+            strip_own = "cache_control" in block and not placed
+            if not strip_own and not any(
+                holds_mark(item) for key, item in block.items() if key != "cache_control"
+            ):
+                continue
+            copy: dict[str, Any] = {}
+            for key, item in block.items():
+                if key == "cache_control":
+                    if placed:
+                        copy[key] = item
+                    elif item is not None:
+                        stripped.append(DroppedBreakpoint("tool_output", where, "tool_output"))
+                    continue
+                copy[key] = clean(item, f"{where}.{key}")
+            content[b] = copy
+
+    for drop in stripped:
+        logger.warning("Anthropic cache mark in tool output stripped: location=%s", drop.location)
+    return stripped
+
+
 def _block_positions(body: Mapping[str, Any]) -> set[int]:
     """The ids of the dicts this request built at a breakpoint position."""
     found: set[int] = set()
@@ -232,6 +337,7 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
         refuse; ``cache_breakpoint_conflict`` when explicit marks alone break the
         lifetime order or the limit of four.
     """
+    stripped = _strip_tool_output(body)
     positions = _block_positions(body)
     marks: list[_Mark] = []
 
@@ -257,7 +363,7 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
     else:
         body.pop("cache_control", None)
 
-    dropped: list[DroppedBreakpoint] = []
+    dropped: list[DroppedBreakpoint] = list(stripped)
 
     def drop(mark: _Mark, rule: str) -> None:
         del mark.holder["cache_control"]
@@ -274,7 +380,7 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
         pass
 
     for mark in marks:
-        if isinstance(mark.holder["cache_control"], DerivedMark):
+        if isinstance(mark.holder["cache_control"], (DerivedMark, PlacedMark)):
             mark.holder["cache_control"] = dict(mark.holder["cache_control"])
 
     return dropped
