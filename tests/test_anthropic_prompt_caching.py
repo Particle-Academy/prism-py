@@ -458,10 +458,11 @@ def test_a_system_message_followed_by_an_assistant_turn_is_sent() -> None:
         # Followed by a tool result, which becomes a user turn on the wire.
         [
             UserMessage("q"),
-            AssistantMessage("", tool_calls=[ToolCall("c", "t", "{}")]),
+            AssistantMessage("", tool_calls=[ToolCall("c", "t", "{}"), ToolCall("d", "t", "{}")]),
             ToolResultMessage([ToolResult("c", "t", {}, "r")]),
             SystemMessage("ctx"),
-            ToolResultMessage([ToolResult("c", "t", {}, "r")]),
+            # Its own call's result: a second result for "c" is refused first.
+            ToolResultMessage([ToolResult("d", "t", {}, "r")]),
         ],
     ],
 )
