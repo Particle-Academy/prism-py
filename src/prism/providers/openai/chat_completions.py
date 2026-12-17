@@ -34,6 +34,7 @@ from prism.providers.message_guards import (
     refuse_non_system_prompts,
     refuse_reserved_attributes,
 )
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.providers.openai.response import validate_response_body
 from prism.providers.prompt_cache import openai_prompt_cache
 from prism.providers.provider_tools import refuse_provider_tools
@@ -395,7 +396,7 @@ def map_chat_tool_calls(calls: Any) -> list[ToolCall]:
 
     return [
         ToolCall(
-            id=_string(call.get("id")),
+            id=resolve_tool_call_id(call.get("id"), "openai"),
             name=_string(data_get(call, "function.name")),
             arguments=ToolCall.storable_arguments(data_get(call, "function.arguments")),
         )

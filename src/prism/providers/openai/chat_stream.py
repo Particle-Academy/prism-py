@@ -17,6 +17,7 @@ from typing import Any
 from prism._php import data_get
 from prism.enums import FinishReason
 from prism.errors import PrismError
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.providers.openai.chat_completions import chat_usage, map_chat_finish_reason
 from prism.streaming.events import (
     ErrorEvent,
@@ -135,7 +136,7 @@ class ChatCompletionsStreamMapper:
             events.append(
                 ToolCallEvent(
                     tool_call=ToolCall(
-                        id=call["id"] or f"call_{uuid.uuid4().hex}",
+                        id=resolve_tool_call_id(call["id"], "openai"),
                         name=call["name"],
                         # Kept as the text the model sent. Reading it through
                         # decoded_arguments() is where a cut-off or non-object

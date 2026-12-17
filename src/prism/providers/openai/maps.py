@@ -15,6 +15,7 @@ from prism.providers.message_guards import (
     refuse_non_system_prompts,
     refuse_reserved_attributes,
 )
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.providers.openai.replay import replayable_items
 from prism.providers.support import data_uri
 from prism.providers.wire_ids import (
@@ -380,7 +381,7 @@ def map_tool_calls(
     """Build tool calls out of the ``function_call`` items of an output list."""
     return [
         ToolCall(
-            id=data_get(item, "id"),
+            id=resolve_tool_call_id(data_get(item, "id"), "openai"),
             name=data_get(item, "name"),
             arguments=ToolCall.storable_arguments(data_get(item, "arguments")),
             result_id=data_get(item, "call_id"),

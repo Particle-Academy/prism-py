@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from prism.enums import FinishReason
+from prism.providers.minted_ids import mistral_tool_call_id
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -116,7 +117,7 @@ class MistralStreamMapper:
                 events.append(
                     ToolCallEvent(
                         tool_call=ToolCall(
-                            id=call["id"],
+                            id=mistral_tool_call_id(call["id"]),
                             name=call["name"],
                             arguments=call["args"] or "{}",
                         ),

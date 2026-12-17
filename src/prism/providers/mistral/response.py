@@ -8,6 +8,7 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason
 from prism.errors import PrismError
+from prism.providers.minted_ids import mistral_tool_call_id
 from prism.providers.mistral.maps import map_finish_reason
 from prism.text.request import Request
 from prism.text.response import Response
@@ -207,7 +208,7 @@ def _map_tool_calls(message: Mapping[str, Any]) -> list[ToolCall]:
 
         mapped.append(
             ToolCall(
-                id=_string(call.get("id")),
+                id=mistral_tool_call_id(call.get("id")),
                 name=_string(function.get("name")),
                 # A JSON STRING on the wire, like OpenAI's chat completions and
                 # unlike Anthropic's decoded dict. Kept as the string;

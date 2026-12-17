@@ -6,6 +6,7 @@ from typing import Any
 
 from prism._php import data_get
 from prism.enums import FinishReason
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -87,7 +88,7 @@ def _tool_call(payload: dict[str, Any]) -> StreamEvent | None:
 
     return ToolCallEvent(
         tool_call=ToolCall(
-            id=_str(item.get("call_id")) or _str(item.get("id")),
+            id=resolve_tool_call_id(_str(item.get("call_id")) or _str(item.get("id")), "openai"),
             name=_str(item.get("name")),
             arguments=ToolCall.storable_arguments(item.get("arguments")),
         ),

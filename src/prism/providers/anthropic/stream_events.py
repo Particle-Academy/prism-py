@@ -8,6 +8,7 @@ from typing import Any
 from prism._php import data_get
 from prism.enums import FinishReason
 from prism.providers.anthropic.maps import map_finish_reason
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -163,7 +164,9 @@ class AnthropicStreamMapper:
 
         self._blocks[index] = _Block(
             type=kind,
-            id=_str(block.get("id")),
+            id=resolve_tool_call_id(block.get("id"), "anthropic")
+            if kind == "tool_use"
+            else _str(block.get("id")),
             name=_str(block.get("name")),
         )
 
