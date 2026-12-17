@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
+    "MAX_TOOL_OUTPUT_DEPTH",
+    "MAX_TOOL_OUTPUT_EXPANSION",
     "DroppedBreakpoint",
     "StrippedToolOutputMark",
     "log_dropped_cache_marks",
@@ -69,8 +71,35 @@ class StrippedToolOutputMark:
 # its json_encode (JSON_INVALID_UTF8_SUBSTITUTE) writes as U+FFFD; so do these.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _REPLACEMENT = chr(0xFFFD)
-_LINE_SEPARATOR = chr(0x2028)
-_PARAGRAPH_SEPARATOR = chr(0x2029)
+
+#: Codepoints the line never writes raw, because each can move the cursor,
+#: reorder what a reader sees, or end a log record: C0 (which JSON already
+#: escapes), DEL, C1, the line and paragraph separators, the bidi marks,
+#: embeddings, overrides and isolates, and the byte order mark. Spelled out
+#: codepoint by codepoint, identically in every language's port.
+_LOG_ESCAPED: frozenset[int] = frozenset(
+    [
+        *range(0x0000, 0x001F + 1),
+        0x007F,
+        *range(0x0080, 0x009F + 1),
+        0x200E,
+        0x200F,
+        0x2028,
+        0x2029,
+        *range(0x202A, 0x202E + 1),
+        *range(0x2066, 0x2069 + 1),
+        0xFEFF,
+    ]
+)
+
+#: particle-academy/prism's ToolOutputMarks::MAX_DEPTH: 480 nested containers
+#: are sent, 481 are refused.
+MAX_TOOL_OUTPUT_DEPTH = 480
+
+#: How far values shared by several references may expand tool output beyond
+#: what was walked, in values. A value referenced from two places is sent
+#: twice; a few levels of that is exponential, and could not be encoded.
+MAX_TOOL_OUTPUT_EXPANSION = 1_000_000
 
 
 def _json_string(value: str) -> str:
@@ -82,7 +111,7 @@ def _json_string(value: str) -> str:
     """
     # A str holds no surrogate pair, so every surrogate in one is lone.
     encoded = json.dumps(_LONE_SURROGATE.sub(_REPLACEMENT, str(value)), ensure_ascii=False)
-    return encoded.replace(_LINE_SEPARATOR, "\\u2028").replace(_PARAGRAPH_SEPARATOR, "\\u2029")
+    return "".join(f"\\u{ord(char):04x}" if ord(char) in _LOG_ESCAPED else char for char in encoded)
 
 
 def tool_output_line(count: int, kind: str, tool_id: str) -> str:
@@ -112,45 +141,124 @@ def _is_cache_control(key: Any) -> bool:
     return isinstance(key, str) and str.__eq__(key, "cache_control") is True
 
 
+class _Frame:
+    """A container being copied: its entries, read once, and what is known of it so far."""
+
+    __slots__ = (
+        "at",
+        "depth",
+        "entries",
+        "height",
+        "is_dict",
+        "key",
+        "marks",
+        "out",
+        "raw",
+        "size",
+    )
+
+    def __init__(self, raw: Any, key: Any, depth: int) -> None:
+        self.raw = raw
+        self.key = key
+        self.depth = depth
+        self.at = 0
+        #: Containers from this one down its deepest branch, itself included.
+        self.height = 1
+        #: cache_control keys removed below it, once per place each is sent.
+        self.marks = 0
+        #: Values JSON would send for it, itself included.
+        self.size = 1
+        self.is_dict = isinstance(raw, dict)
+        self.entries: list[tuple[Any, Any]]
+        self.out: Any
+        if self.is_dict:
+            self.entries = list(dict.items(raw))
+            self.out = {}
+        else:
+            items = list(list.__iter__(raw) if isinstance(raw, list) else tuple.__iter__(raw))
+            self.entries = list(enumerate(items))
+            self.out = [None] * len(items)
+
+
+def _is_container(value: Any) -> bool:
+    return isinstance(value, (dict, list, tuple))
+
+
 def without_cache_marks(value: Any, removed: list[int]) -> Any:
     """A plain copy of ``value``, as JSON would send it, without any ``cache_control`` key.
 
-    ``removed[0]`` grows by one for each key removed (a null one too, as
-    particle-academy/prism counts it).
+    ``removed[0]`` grows by one for each key removed in each place it is sent
+    (a null one too, as particle-academy/prism counts it).
 
     ONE pass, and it always copies: every value is read exactly once, here, and
     the copy is what is sent. A check that read the output and an encode that
     read it again could be told two different things; a mapping or list is read
     through ``dict.items`` and ``list.__iter__``, as the JSON encoder reads it,
     never through methods a subclass overrides, and copied as a plain dict or
-    list. The original is never written to. Iterative: output nested deep must
-    not exhaust the stack.
+    list. The original is never written to.
+
+    A container reached again in the same walk (shared by two references) is
+    not walked again: every reference gets its one stripped copy, its marks
+    counted for each. Nothing is kept between walks, so every read copies
+    afresh. Iterative, linear in the containers and entries walked.
+
+    Raises PrismError ``invalid_tool_output`` when the output refers to itself,
+    nests deeper than MAX_TOOL_OUTPUT_DEPTH, or would expand, through shared
+    values, past MAX_TOOL_OUTPUT_EXPANSION values more than were walked.
     """
-    root: list[Any] = [None]
-    stack: list[tuple[Any, Any, Any]] = [(value, root, 0)]
-    while stack:
-        current, parent, slot = stack.pop()
-        if isinstance(current, dict):
-            copied: dict[Any, Any] = {}
-            parent[slot] = copied
-            children: list[tuple[Any, Any, Any]] = []
-            for key, item in dict.items(current):
-                if _is_cache_control(key):
-                    removed[0] += 1
-                    continue
-                copied[key] = None
-                children.append((item, copied, key))
-            stack.extend(reversed(children))
-        elif isinstance(current, (list, tuple)):
-            items = list(
-                list.__iter__(current) if isinstance(current, list) else tuple.__iter__(current)
-            )
-            copies: list[Any] = [None] * len(items)
-            parent[slot] = copies
-            stack.extend(reversed([(item, copies, i) for i, item in enumerate(items)]))
-        else:
-            parent[slot] = current
-    return root[0]
+    from prism.errors import PrismError
+
+    if not _is_container(value):
+        return value
+    # By identity. Every container is reachable from ``value`` for the whole
+    # walk, so no id is reused while it runs.
+    copied: dict[int, tuple[Any, int, int, int]] = {}
+    on_path: set[int] = {id(value)}
+    walked = 0
+    parents: list[_Frame] = []
+    frame = _Frame(value, None, 1)
+    while True:
+        if frame.at < len(frame.entries):
+            key, child = frame.entries[frame.at]
+            frame.at += 1
+            walked += 1
+            if frame.is_dict and _is_cache_control(key):
+                frame.marks += 1
+                continue
+            if not _is_container(child):
+                frame.out[key] = child
+                frame.size += 1
+                continue
+            known = copied.get(id(child))
+            if known is not None:
+                copy, height, marks, size = known
+                if frame.depth + height > MAX_TOOL_OUTPUT_DEPTH:
+                    raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+                frame.out[key] = copy
+                frame.height = max(frame.height, height + 1)
+                frame.marks += marks
+                frame.size += size
+                continue
+            if id(child) in on_path or frame.depth + 1 > MAX_TOOL_OUTPUT_DEPTH:
+                raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+            parents.append(frame)
+            on_path.add(id(child))
+            frame = _Frame(child, key, frame.depth + 1)
+            continue
+
+        on_path.discard(id(frame.raw))
+        copied[id(frame.raw)] = (frame.out, frame.height, frame.marks, frame.size)
+        if frame.size > walked + MAX_TOOL_OUTPUT_EXPANSION:
+            raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+        if not parents:
+            removed[0] += frame.marks
+            return frame.out
+        parent = parents.pop()
+        parent.out[frame.key] = frame.out
+        parent.height = max(parent.height, frame.height + 1)
+        parent.marks += frame.marks
+        parent.size += frame.size
+        frame = parent
 
 
 class _ReportedOnce:

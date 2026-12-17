@@ -817,7 +817,10 @@ def test_deeply_nested_stored_content_does_not_exhaust_the_stack() -> None:
     from prism.providers.anthropic.cache import settle_breakpoints
 
     body = {"messages": [{"role": "assistant", "content": stored}]}
-    assert settle_breakpoints(body) == []
+    # Refused as PHP refuses it (past 480 levels), not a RecursionError.
+    with pytest.raises(PrismError) as refused:
+        settle_breakpoints(body)
+    assert refused.value.code == "invalid_tool_output"
 
 
 def test_settling_never_modifies_the_callers_stored_content() -> None:
@@ -1040,14 +1043,31 @@ def test_a_stripped_tool_output_mark_reaches_the_consumer_at_the_tool_result_blo
     ]
 
 
-def test_tool_output_nested_100k_levels_deep_is_walked_in_linear_time() -> None:
+def test_tool_output_nested_100k_levels_deep_is_refused_at_once() -> None:
+    import time
+
+    from prism.providers.anthropic.cache import settle_breakpoints
+
+    deep: dict[str, Any] = {"type": "web_search_result", "cache_control": {"type": "ephemeral"}}
+    for _ in range(100_000):
+        deep = {"type": "wrapper", "content": [deep]}
+    stored = [{"type": "web_search_tool_result", "tool_use_id": "s", "content": [deep]}]
+    body = {"messages": [{"role": "assistant", "content": stored}]}
+
+    started = time.monotonic()
+    with pytest.raises(PrismError) as refused:
+        settle_breakpoints(body)
+    assert refused.value.code == "invalid_tool_output"
+    assert time.monotonic() - started < 5
+
+
+def test_content_nested_100k_levels_deep_beside_tool_output_is_walked_in_linear_time() -> None:
     import time
 
     from prism.providers.anthropic.cache import StrippedToolOutputMark, settle_breakpoints
 
     deep: dict[str, Any] = {"type": "web_search_result", "cache_control": {"type": "ephemeral"}}
-    for _ in range(100_000):
-        deep = {"type": "wrapper", "content": [deep]}
+    deep = {"type": "wrapper", "content": [deep]}
     other: dict[str, Any] = {"leaf": "x"}
     for _ in range(100_000):
         other = {"nested": [other]}

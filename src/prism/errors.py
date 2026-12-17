@@ -59,6 +59,9 @@ class ErrorCode(str, Enum):
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
     #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).
     INVALID_PROMPT_CACHE_OPTION = "invalid_prompt_cache_option"
+    #: Tool output that refers to itself, nests past 480 levels, or expands
+    #: through shared values past what can be sent (G-391.2).
+    INVALID_TOOL_OUTPUT = "invalid_tool_output"
 
 
 class PrismError(Exception):
@@ -173,6 +176,15 @@ class PrismError(Exception):
         return cls(
             ErrorCode.UNKNOWN_MESSAGE_TYPE,
             f"Could not map message type {message_type}.",
+        )
+
+    @classmethod
+    def invalid_tool_output(cls, max_depth: int) -> PrismError:
+        """particle-academy/prism's refusal (ToolOutputMarks), word for word."""
+        return cls(
+            ErrorCode.INVALID_TOOL_OUTPUT,
+            f"Prism: tool output nests deeper than {max_depth} levels, or refers to itself,"
+            " so it cannot be sent.",
         )
 
     @classmethod
