@@ -904,7 +904,7 @@ def _caller_budget(request: PendingRequest) -> PendingRequest:
     )
 
 
-def test_a_local_tools_returned_cache_control_is_sent_as_text_never_as_a_breakpoint() -> None:
+def test_a_local_tools_returned_cache_control_is_stripped_never_a_breakpoint() -> None:
     output = {"rows": _five_marks(), "cache_control": {"type": "ephemeral"}}
     history = [
         UserMessage("q").with_provider_options(_mark()),
@@ -919,7 +919,9 @@ def test_a_local_tools_returned_cache_control_is_sent_as_text_never_as_a_breakpo
     _assert_anthropic_would_accept(body)
     assert len(_every_mark(body)) == 4
     block = body["messages"][2]["content"][0]
-    assert isinstance(block["content"], str) and "cache_control" in block["content"]
+    # Stripped on every provider before mapping, so not even as text.
+    assert isinstance(block["content"], str) and "cache_control" not in block["content"]
+    assert "https://example.test/4" in block["content"]
 
 
 def test_marks_nested_in_replayed_server_tool_output_are_stripped_and_never_refused() -> None:

@@ -234,7 +234,10 @@ class PendingRequest:
         # most of them are unported. Narrowed here rather than there, so adding
         # a capability does not have to touch the contract every provider
         # implements.
-        events: Iterator[StreamEvent] = self._provider.stream(self.to_request())
+        request = self.to_request()
+        # Before anything is sent, on every provider: what came out of tool output.
+        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        events: Iterator[StreamEvent] = self._provider.stream(request)
 
         return events
 
@@ -246,4 +249,7 @@ class PendingRequest:
                 "No provider configured. Call using(<provider>, <model>) first.",
             )
 
-        return self._provider.text(self.to_request())
+        request = self.to_request()
+        # Before anything is sent, on every provider: what came out of tool output.
+        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        return self._provider.text(request)

@@ -90,15 +90,18 @@ in the assistant message. Explicit structured tool mode raises
 Anthropic cache marks are settled on the finished request: at most four, longer
 TTLs first, and the automatic mark and then derived marks (`with_cache_hint`)
 dropped to fit; your own `cacheType` marks never are, and a request they alone
-break raises `cache_breakpoint_conflict` before HTTP. **Tool output is data:** a
-`cache_control` inside a tool-result block (`tool_result`, or a server or MCP
-tool's `*_tool_result` in replayed stored content) is stripped from a copy
-before the wire, never counted and never a refusal, and your stored content is
-not modified. A mark on the tool-result block itself is kept only when you
+break raises `cache_breakpoint_conflict` before HTTP. **Tool output is data, on
+every provider:** a `cache_control` anywhere in a tool result is stripped where
+a request's messages are set, before any provider maps them, so Chat
+Completions, Mistral and every gateway speaking their format (OpenRouter,
+Requesty, any `configure_providers()` entry), which send a tool's result as
+returned, never pass one on; on Anthropic one inside a replayed tool-result
+block (`tool_result`, or a server or MCP tool's `*_tool_result`) is stripped
+too. None is counted or refused, and your messages are not modified. A mark on the tool-result block itself is kept only when you
 placed it (`cacheType` on a tool result message, or `tool_result_cache_type`).
 Every dropped or stripped mark is reported as a warning on the `prism` logger,
-naming its kind, its location (a tool-output mark at its tool-result block,
-such as `messages.1.content.1`) and the rule; marks stripped from one
+naming its kind, its location (`messages.2.tool_results.0` for a tool result,
+`messages.1.content.1` for a replayed block) and the rule; marks stripped from one
 tool-result block share one warning with their `count`. Attach a handler there
 to count them.
 

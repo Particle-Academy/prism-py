@@ -7,8 +7,10 @@ unsupported capability is a named error rather than a missing attribute.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from prism.cache_marks import DroppedBreakpoint, log_dropped_cache_marks
 from prism.errors import PrismError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -29,6 +31,16 @@ class Provider:
         place is not assumed to.
         """
         return False
+
+    def report_cache_marks_dropped(self, dropped: Sequence[DroppedBreakpoint]) -> None:
+        """Report what a request dropped, before it is sent, when it dropped anything.
+
+        Called for every provider with the marks taken out of the request's
+        tool output (``Request.dropped_cache_marks()``), so a provider added
+        later reports them too. Each is a warning on the ``prism`` logger.
+        """
+        if dropped:
+            log_dropped_cache_marks(dropped)
 
     def text(self, request: Request) -> Response:
         self._unsupported("text")

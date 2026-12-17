@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
+from prism.cache_marks import DroppedBreakpoint, holds_cache_mark, without_cache_marks
 from prism.errors import ErrorCode, PrismError
 
 __all__ = [
@@ -73,19 +74,6 @@ class PlacedMark(dict[str, Any]):
     rather than tool output's. Replaced by a plain dict before the body leaves
     :func:`settle_breakpoints`, so the tag never reaches the wire.
     """
-
-
-@dataclass(frozen=True)
-class DroppedBreakpoint:
-    """A breakpoint that was not sent, and why."""
-
-    #: ``derived`` or ``automatic``, or ``tool_output`` for a mark that arrived
-    #: inside what a tool returned. An explicit mark is never dropped.
-    kind: str
-    #: Where it was: ``tools.2``, ``system.0``, ``messages.5.content.1`` or ``cache_control``.
-    location: str
-    #: ``last_block_ttl``, ``ttl_order``, ``breakpoint_limit`` or ``tool_output``.
-    rule: str
 
 
 def cache_control_from(holder: Any) -> dict[str, Any] | None:
@@ -246,46 +234,11 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
     """
     stripped: list[DroppedBreakpoint] = []
 
-    def holds_mark(value: Any) -> bool:
-        # Iterative, as _walk: deeply nested stored content must not exhaust the stack.
-        stack = [value]
-        while stack:
-            current = stack.pop()
-            if isinstance(current, dict):
-                if current.get("cache_control") is not None:
-                    return True
-                stack.extend(current.values())
-            elif isinstance(current, list):
-                stack.extend(current)
-        return False
+    # Shared with every provider's tool-output strip (prism.cache_marks).
+    holds_mark = holds_cache_mark
 
     def clean(value: Any, where: str) -> Any:
-        # An iterative deep copy without any cache_control key, in document
-        # order. Each mark is reported at the tool-result block, `where`: a
-        # path built per level would make deep output cost quadratic time.
-        root: list[Any] = [None]
-        stack: list[tuple[Any, Any, Any]] = [(value, root, 0)]
-        while stack:
-            current, parent, slot = stack.pop()
-            if isinstance(current, dict):
-                copy: dict[str, Any] = {}
-                parent[slot] = copy
-                children: list[tuple[Any, Any, Any]] = []
-                for key, item in current.items():
-                    if key == "cache_control":
-                        if item is not None:
-                            stripped.append(DroppedBreakpoint("tool_output", where, "tool_output"))
-                        continue
-                    copy[key] = None
-                    children.append((item, copy, key))
-                stack.extend(reversed(children))
-            elif isinstance(current, list):
-                items: list[Any] = [None] * len(current)
-                parent[slot] = items
-                stack.extend(reversed([(item, items, i) for i, item in enumerate(current)]))
-            else:
-                parent[slot] = current
-        return root[0]
+        return without_cache_marks(value, where, stripped)
 
     for m, message in enumerate(body.get("messages") or []):
         content = message.get("content") if isinstance(message, dict) else None

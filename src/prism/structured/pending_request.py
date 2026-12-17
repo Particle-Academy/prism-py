@@ -72,7 +72,10 @@ class StructuredPendingRequest(PendingRequest):
         # most of them are unported. Narrowed here rather than there, so adding
         # a capability does not have to touch the contract every provider
         # implements.
-        result = self._provider.structured(self.to_request())
+        request = self.to_request()
+        # Before anything is sent, on every provider: what came out of tool output.
+        self._provider.report_cache_marks_dropped(request.dropped_cache_marks())
+        result = self._provider.structured(request)
 
         if not isinstance(result, StructuredResponse):  # pragma: no cover - defensive
             raise PrismError(
