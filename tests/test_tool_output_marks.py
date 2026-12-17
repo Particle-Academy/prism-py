@@ -1355,3 +1355,40 @@ def test_a_replayed_openai_item_a_decoder_could_read_otherwise_is_refused(
         ).as_text()
 
     _assert_unreplayable(recorder, refused)
+
+
+# Sweep: the replay rules that run BEFORE the type check (which server tool
+# use a fallback keeps, by a `*_tool_result` suffix; which blocks ahead of a
+# fallback are dropped, by exact type) must not let a variant through either.
+# A variant is never dropped by them, so it is still checked, and refused.
+_FALLBACK_VARIANTS = {
+    "result variant answering a server tool use": [
+        {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}},
+        {"type": "Web_Search_Tool_Result", "tool_use_id": "srvtoolu_1", "content": []},
+        {"type": "fallback"},
+        {"type": "text", "text": "t"},
+    ],
+    "thinking variant ahead of a fallback": [
+        {"type": "Thinking", "thinking": "t", "signature": "s"},
+        {"type": "fallback"},
+        {"type": "text", "text": "t"},
+    ],
+    "server tool use variant ahead of a fallback": [
+        {"type": "Server_Tool_Use", "id": "srvtoolu_1", "name": "web_search", "input": {}},
+        {"type": "fallback"},
+        {"type": "text", "text": "t"},
+    ],
+    "tool use variant": [
+        {"type": "tool-use", "id": "toolu_1", "name": "lookup", "input": {}},
+    ],
+}
+
+
+@pytest.mark.parametrize("blocks", list(_FALLBACK_VARIANTS.values()), ids=list(_FALLBACK_VARIANTS))
+def test_a_variant_type_is_refused_whatever_the_replay_rules_ahead_of_it_decide(
+    recorder: Recorder, blocks: list[Any]
+) -> None:
+    with pytest.raises(PrismError) as refused:
+        _replay(recorder, blocks)
+
+    _assert_unreplayable(recorder, refused)
