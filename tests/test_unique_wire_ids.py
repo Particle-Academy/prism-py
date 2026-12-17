@@ -32,7 +32,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "fa9210962cbd0feb5deb49f3d7ead5dde01bb5cbdcdce04af903e89306b524c1"
+VECTORS_SHA256 = "36562994dc2387a4e9eee8327ebcc1982f43d031b5eb281183336b71ff1b3493"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -748,3 +748,93 @@ def test_a_stored_responses_item_whose_id_is_its_call_id_keeps_them_equal_when_r
         ("call", "x_1", "x_1"),
         ("result", "x_1", "r0"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# the vectors' raw Responses items, through the public send
+# ---------------------------------------------------------------------------
+
+RESPONSES = VECTORS["responses"]["vectors"]
+
+
+def _response_turns(items: list[dict[str, Any]], *, stored: bool) -> list[Message]:
+    """Raw Responses items as core messages, after one user turn.
+
+    Outputs in a row are one tool-result message, each naming its call by call
+    id. The items between outputs are either one assistant message replaying
+    them as stored (``stored``), or one assistant message per call or text item.
+    """
+    messages: list[Message] = [UserMessage("q")]
+    pending: list[dict[str, Any]] = []
+    outputs: list[ToolResult] = []
+
+    def flush_calls() -> None:
+        if not pending:
+            return
+        if stored:
+            messages.append(
+                AssistantMessage(
+                    "", additional_content={"output_items": [dict(i) for i in pending]}
+                )
+            )
+        for item in [] if stored else pending:
+            if item["type"] == "function_call":
+                call = ToolCall(
+                    item["id"], item["name"], item["arguments"], result_id=item["call_id"]
+                )
+                messages.append(AssistantMessage("", tool_calls=[call]))
+            else:
+                text = "".join(part["text"] for part in item["content"])
+                messages.append(AssistantMessage(text))
+        pending.clear()
+
+    def flush_outputs() -> None:
+        if outputs:
+            messages.append(ToolResultMessage(list(outputs)))
+            outputs.clear()
+
+    for item in items:
+        if item["type"] == "function_call_output":
+            flush_calls()
+            outputs.append(
+                ToolResult(
+                    item["call_id"],
+                    "weather",
+                    {},
+                    item["output"],
+                    tool_call_result_id=item["call_id"],
+                )
+            )
+        else:
+            flush_outputs()
+            pending.append(item)
+    flush_calls()
+    flush_outputs()
+    return messages
+
+
+def _plain(item: dict[str, Any], *, stored: bool) -> dict[str, Any]:
+    """An item as compared: a built text turn carries no ``type``, a stored one does."""
+    if item.get("type") == "message" and not stored:
+        return {key: value for key, value in item.items() if key != "type"}
+    return item
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["calls", "stored-items"])
+@pytest.mark.parametrize("vector", RESPONSES, ids=[vector["id"] for vector in RESPONSES])
+def test_every_responses_vector_is_sent_as_pinned(
+    recorder: Recorder, vector: dict[str, Any], stored: bool
+) -> None:
+    messages = _response_turns(vector["items"], stored=stored)
+    route = ROUTE["openai-responses"]
+
+    if "refused" in vector["expected"]:
+        error = _refused(recorder, route, messages)
+        assert error.code == vector["expected"]["refused"] == "duplicate_tool_call_id"
+        assert error.message == REFUSAL_TEXT
+        return
+
+    body = _send(recorder, route, messages)
+    sent = [item for item in body["input"] if item.get("role") != "user"]
+
+    assert sent == [_plain(item, stored=stored) for item in vector["expected"]["items"]]
