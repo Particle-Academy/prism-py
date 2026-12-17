@@ -270,3 +270,59 @@ def test_every_registered_provider_sends_no_mark_from_tool_output(recorder: Reco
         result = {"parts": _marked_parts(), "cache_control": {"type": "ephemeral"}}
         body = _send(recorder, route, _answered(result))
         assert "cache_control" not in body, key
+
+
+def _marked_result() -> ToolResultMessage:
+    return ToolResultMessage([ToolResult("call_1", "lookup", {}, _marked_parts())])
+
+
+def _start() -> list[Message]:
+    return [
+        UserMessage("q"),
+        AssistantMessage("", tool_calls=[ToolCall("call_1", "lookup", "{}")]),
+    ]
+
+
+def test_appending_to_the_callers_list_after_the_request_was_built_sends_no_mark(
+    recorder: Recorder,
+) -> None:
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    messages = _start()
+    request = Request(model="mistral-large-latest", messages=messages)
+    messages.append(_marked_result())
+
+    recorder.reply = CHAT_OK
+    resolve_provider("mistral").text(request)
+
+    body = recorder.requests[0].body
+    assert body is not None and "cache_control" not in body.decode("utf-8")
+    assert len(request.messages) == 2
+
+
+def test_the_messages_a_request_holds_cannot_be_appended_to() -> None:
+    from prism.text.request import Request
+
+    request = Request(model="m", messages=_start())
+
+    with pytest.raises(AttributeError):
+        request.messages.append(_marked_result())  # type: ignore[attr-defined]
+    assert len(request.messages) == 2
+
+
+def test_a_tool_result_added_with_add_message_is_stripped(recorder: Recorder) -> None:
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    request = Request(model="mistral-large-latest", messages=_start())
+    request.add_message(_marked_result())
+
+    recorder.reply = CHAT_OK
+    resolve_provider("mistral").text(request)
+
+    body = recorder.requests[0].body
+    assert body is not None and "cache_control" not in body.decode("utf-8")
+    assert len(request.dropped_cache_marks()) == 5
+    with pytest.raises(AttributeError):
+        request.messages.append(_marked_result())  # type: ignore[attr-defined]
