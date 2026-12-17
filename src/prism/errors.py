@@ -59,8 +59,8 @@ class ErrorCode(str, Enum):
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
     #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).
     INVALID_PROMPT_CACHE_OPTION = "invalid_prompt_cache_option"
-    #: Tool output that refers to itself, nests past 480 levels, or expands
-    #: through shared values past what can be sent (G-391.2).
+    #: Tool output that refers to itself, nests past 480 levels, would be more
+    #: than 1,000,000 JSON values, or holds inf or nan (G-391.2).
     INVALID_TOOL_OUTPUT = "invalid_tool_output"
 
 
@@ -185,6 +185,23 @@ class PrismError(Exception):
             ErrorCode.INVALID_TOOL_OUTPUT,
             f"Prism: tool output nests deeper than {max_depth} levels, or refers to itself,"
             " so it cannot be sent.",
+        )
+
+    @classmethod
+    def tool_output_too_large(cls, max_values: int) -> PrismError:
+        """particle-academy/prism's refusal (ToolOutputMarks::counted()), word for word."""
+        return cls(
+            ErrorCode.INVALID_TOOL_OUTPUT,
+            f"Prism: tool output would be more than {max_values} JSON values,"
+            " so it cannot be sent.",
+        )
+
+    @classmethod
+    def tool_output_not_finite(cls) -> PrismError:
+        """particle-academy/prism's refusal (ToolOutputMarks::jsonNode()), word for word."""
+        return cls(
+            ErrorCode.INVALID_TOOL_OUTPUT,
+            "Prism: tool output holds INF or NAN, which JSON cannot send.",
         )
 
     @classmethod

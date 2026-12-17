@@ -484,7 +484,9 @@ def test_the_line_is_phps(
         # line written with the type JSON-escaped, as PHP writes it.
         assert refused is None, refused
         assert tool_output_line(count, kind, tool_id) == expected[0]
-        assert _stripped_lines(caplog) == expected
+        # Tool output only when the type ends in _tool_result, as PHP decides
+        # (str_ends_with); otherwise the vector is the line alone.
+        assert _stripped_lines(caplog) == (expected if kind.endswith("_tool_result") else [])
         return
     if _LONE_SURROGATE_IN.search(tool_id):
         # Nothing is sent: the id cannot be encoded as UTF-8.
@@ -821,15 +823,17 @@ def _try_send(recorder: Recorder, output: Any, mode: str) -> tuple[Exception | N
     return None, len(recorder.requests)
 
 
-#: particle-academy/prism's refusal, byte for byte, for a cycle, a depth and an expansion alike.
+#: particle-academy/prism's refusals, byte for byte.
 _REFUSAL = (
     "Prism: tool output nests deeper than 480 levels, or refers to itself, so it cannot be sent."
 )
+_TOO_LARGE = "Prism: tool output would be more than 1000000 JSON values, so it cannot be sent."
+_NOT_FINITE = "Prism: tool output holds INF or NAN, which JSON cannot send."
 
 
-def _assert_refused(error: Exception | None) -> None:
+def _assert_refused(error: Exception | None, message: str = _REFUSAL) -> None:
     assert isinstance(error, PrismError), error
-    assert (error.code, str(error)) == ("invalid_tool_output", _REFUSAL)
+    assert (error.code, str(error)) == ("invalid_tool_output", message)
 
 
 def _self_dict() -> Any:
@@ -917,7 +921,7 @@ def test_a_value_referencing_the_next_level_twice_30_deep_is_refused_at_once(
     finally:
         tracemalloc.stop()
 
-    _assert_refused(error)
+    _assert_refused(error, _TOO_LARGE)
     assert sent == 0
     assert time.monotonic() - started < 5
     assert peak < 64 * 1024 * 1024
@@ -941,6 +945,58 @@ def test_a_mark_in_a_value_shared_at_different_depths_is_stripped_everywhere(
     # Counted per place, as PHP (which keeps no memo) counts it.
     assert _stripped_lines(caplog) == [_line(3, "tool_result", "call_1")]
     assert "cache_control" in shared
+
+
+# Every value JSON writes counts (the top-level list, each container, each
+# scalar), a shared one once per place: 1,000,000 go, 1,000,001 do not.
+_BOUNDARY = {
+    "a list of 999,999 numbers": (lambda: [7] * 999_999, None),
+    "a list of 1,000,000 numbers": (lambda: [7] * 1_000_000, _TOO_LARGE),
+    "999 places of a shared list of 1,000 numbers": (lambda: [[7] * 1000] * 999, None),
+    "1,000 places of a shared list of 999 numbers": (lambda: [[7] * 999] * 1000, _TOO_LARGE),
+}
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+@pytest.mark.parametrize("shape", list(_BOUNDARY), ids=list(_BOUNDARY))
+def test_tool_output_of_at_most_1000000_json_values_is_sent(
+    recorder: Recorder, mode: str, shape: str
+) -> None:
+    build, refusal = _BOUNDARY[shape]
+    error, sent = _try_send(recorder, build(), mode)
+
+    if refusal is None:
+        assert error is None
+        assert sent == 1
+    else:
+        _assert_refused(error, refusal)
+        assert sent == 0
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_float_json_cannot_write_is_refused_as_php_refuses_inf_and_nan(
+    recorder: Recorder, mode: str
+) -> None:
+    for output in (
+        [float("nan")],
+        {"a": {"b": float("inf")}},
+        [float("-inf")],
+        ({"t": (float("nan"),)},),
+    ):
+        error, sent = _try_send(recorder, output, mode)
+
+        _assert_refused(error, _NOT_FINITE)
+        assert sent == 0, output
+
+
+def test_the_line_leaves_the_neighbours_of_the_set_as_they_are() -> None:
+    from prism.cache_marks import tool_output_line
+
+    raw = "/" + "".join(chr(cp) for cp in (0xA0, 0x200D, 0x202F, 0x206A, 0xFFFE, 0xE9))
+    assert tool_output_line(1, "tool_result", 'a"b\\c' + raw) == (
+        'Prism: dropped 1 tool_output cache breakpoint(s) from "tool_result" '
+        f'"a\\"b\\\\c{raw}" (tool output is data and never places a breakpoint).'
+    )
 
 
 def test_a_shared_value_is_copied_afresh_on_every_read() -> None:
@@ -991,19 +1047,19 @@ _ESCAPED_RANGES: dict[str, list[int]] = {
     "C0": list(range(0x00, 0x20)),
     "DEL": [0x7F],
     "C1": list(range(0x80, 0xA0)),
+    "Arabic letter mark": [0x061C],
     "line and paragraph separators": [0x2028, 0x2029],
     "bidi marks": [0x200E, 0x200F],
     "bidi embeddings and overrides": list(range(0x202A, 0x202F)),
     "bidi isolates": list(range(0x2066, 0x206A)),
     "byte order mark": [0xFEFF],
 }
-# The one form each is written in. The five JSON short forms are what PHP's
-# json_encode writes today; the regenerated shared fixture decides them.
-_SHORT_ESCAPES = {0x08: "\\b", 0x09: "\\t", 0x0A: "\\n", 0x0C: "\\f", 0x0D: "\\r"}
 
 
+# The one form each is written in, as particle-academy/prism #213 writes it:
+# lowercase uXXXX escapes, with no short forms (a tab is u0009, never t).
 def _escaped_as(codepoint: int) -> str:
-    return _SHORT_ESCAPES.get(codepoint, f"\\u{codepoint:04x}")
+    return f"\\u{codepoint:04x}"
 
 
 @pytest.mark.parametrize("name", list(_ESCAPED_RANGES), ids=list(_ESCAPED_RANGES))

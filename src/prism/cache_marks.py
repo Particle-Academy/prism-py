@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import json
 import logging
+import math
 import re
 import weakref
 from collections.abc import Sequence
@@ -23,7 +23,7 @@ from typing import Any
 
 __all__ = [
     "MAX_TOOL_OUTPUT_DEPTH",
-    "MAX_TOOL_OUTPUT_EXPANSION",
+    "MAX_TOOL_OUTPUT_VALUES",
     "DroppedBreakpoint",
     "StrippedToolOutputMark",
     "log_dropped_cache_marks",
@@ -72,16 +72,18 @@ class StrippedToolOutputMark:
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _REPLACEMENT = chr(0xFFFD)
 
-#: Codepoints the line never writes raw, because each can move the cursor,
-#: reorder what a reader sees, or end a log record: C0 (which JSON already
-#: escapes), DEL, C1, the line and paragraph separators, the bidi marks,
-#: embeddings, overrides and isolates, and the byte order mark. Spelled out
-#: codepoint by codepoint, identically in every language's port.
+#: Codepoints the line writes as a lowercase \uXXXX, because each can move the
+#: cursor, reorder what a reader sees, or end a log record: C0, DEL, C1 (with
+#: NEL and the 8-bit CSI), the Arabic letter mark, the LRM/RLM marks, the line
+#: and paragraph separators, the bidi embeddings and overrides, the bidi
+#: isolates and the byte order mark. particle-academy/prism's
+#: ToolOutputMarks::LOG_ESCAPED, spelled out the same in every port.
 _LOG_ESCAPED: frozenset[int] = frozenset(
     [
         *range(0x0000, 0x001F + 1),
         0x007F,
         *range(0x0080, 0x009F + 1),
+        0x061C,
         0x200E,
         0x200F,
         0x2028,
@@ -96,22 +98,33 @@ _LOG_ESCAPED: frozenset[int] = frozenset(
 #: are sent, 481 are refused.
 MAX_TOOL_OUTPUT_DEPTH = 480
 
-#: How far values shared by several references may expand tool output beyond
-#: what was walked, in values. A value referenced from two places is sent
-#: twice; a few levels of that is exponential, and could not be encoded.
-MAX_TOOL_OUTPUT_EXPANSION = 1_000_000
+#: How many values (containers and scalars, a shared one counted once per
+#: place it appears) tool output may hold as JSON; more is refused before
+#: anything is sent, as particle-academy/prism refuses it
+#: (ToolOutputMarks::MAX_NODES). Output small in memory can be huge as JSON
+#: when it holds the same value many times over.
+MAX_TOOL_OUTPUT_VALUES = 1_000_000
 
 
 def _json_string(value: str) -> str:
-    """``value`` as PHP's json_encode writes it with JSON_UNESCAPED_SLASHES |
-    JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE: slashes and Unicode as
-    they are, control characters escaped, U+2028 and U+2029 escaped, and an
-    invalid unit (a lone surrogate) as U+FFFD. Nothing a model or a tool chose
-    can break the line it is written into.
+    """``value`` as a JSON string for the log line, as particle-academy/prism's
+    ToolOutputMarks::quote() writes it: an invalid unit (a lone surrogate) as
+    U+FFFD, ``"`` and the backslash escaped, every ``_LOG_ESCAPED`` codepoint as
+    a lowercase \\uXXXX (no short forms: a tab is \\u0009), and everything
+    else (slashes, other Unicode) as it is. Nothing a model or a tool chose can
+    break, forge or reorder the line it is written into.
     """
+    out = ['"']
     # A str holds no surrogate pair, so every surrogate in one is lone.
-    encoded = json.dumps(_LONE_SURROGATE.sub(_REPLACEMENT, str(value)), ensure_ascii=False)
-    return "".join(f"\\u{ord(char):04x}" if ord(char) in _LOG_ESCAPED else char for char in encoded)
+    for char in _LONE_SURROGATE.sub(_REPLACEMENT, str(value)):
+        if char in ('"', "\\"):
+            out.append("\\" + char)
+        elif ord(char) in _LOG_ESCAPED:
+            out.append(f"\\u{ord(char):04x}")
+        else:
+            out.append(char)
+    out.append('"')
+    return "".join(out)
 
 
 def tool_output_line(count: int, kind: str, tool_id: str) -> str:
@@ -146,6 +159,7 @@ class _Frame:
 
     __slots__ = (
         "at",
+        "counted",
         "depth",
         "entries",
         "height",
@@ -154,20 +168,19 @@ class _Frame:
         "marks",
         "out",
         "raw",
-        "size",
     )
 
-    def __init__(self, raw: Any, key: Any, depth: int) -> None:
+    def __init__(self, raw: Any, key: Any, depth: int, counted: int) -> None:
         self.raw = raw
         self.key = key
         self.depth = depth
+        #: The output's value count when this container was counted.
+        self.counted = counted
         self.at = 0
         #: Containers from this one down its deepest branch, itself included.
         self.height = 1
         #: cache_control keys removed below it, once per place each is sent.
         self.marks = 0
-        #: Values JSON would send for it, itself included.
-        self.size = 1
         self.is_dict = isinstance(raw, dict)
         self.entries: list[tuple[Any, Any]]
         self.out: Any
@@ -184,7 +197,25 @@ def _is_container(value: Any) -> bool:
     return isinstance(value, (dict, list, tuple))
 
 
-def without_cache_marks(value: Any, removed: list[int]) -> Any:
+def _counted(values: int) -> int:
+    """``values``, refused past MAX_TOOL_OUTPUT_VALUES."""
+    from prism.errors import PrismError
+
+    if values > MAX_TOOL_OUTPUT_VALUES:
+        raise PrismError.tool_output_too_large(MAX_TOOL_OUTPUT_VALUES)
+    return values
+
+
+def _scalar(value: Any) -> Any:
+    """A scalar as JSON sends it; a float JSON cannot write is refused, as PHP refuses it."""
+    from prism.errors import PrismError
+
+    if isinstance(value, float) and not math.isfinite(value):
+        raise PrismError.tool_output_not_finite()
+    return value
+
+
+def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool = False) -> Any:
     """A plain copy of ``value``, as JSON would send it, without any ``cache_control`` key.
 
     ``removed[0]`` grows by one for each key removed in each place it is sent
@@ -198,58 +229,64 @@ def without_cache_marks(value: Any, removed: list[int]) -> Any:
     list. The original is never written to.
 
     A container reached again in the same walk (shared by two references) is
-    not walked again: every reference gets its one stripped copy, its marks
-    counted for each. Nothing is kept between walks, so every read copies
-    afresh. Iterative, linear in the containers and entries walked.
+    not walked again: every reference gets its one stripped copy, its marks and
+    its values counted for each. Nothing is kept between walks, so every read
+    copies afresh. Iterative, linear in the containers and entries walked.
 
-    Raises PrismError ``invalid_tool_output`` when the output refers to itself,
-    nests deeper than MAX_TOOL_OUTPUT_DEPTH, or would expand, through shared
-    values, past MAX_TOOL_OUTPUT_EXPANSION values more than were walked.
+    With ``keep_root_mark``, a ``cache_control`` on ``value`` itself is kept as
+    it is, neither walked nor counted (a mark the cache API placed on the block).
+
+    Raises PrismError ``invalid_tool_output`` when the output refers to itself
+    or nests deeper than MAX_TOOL_OUTPUT_DEPTH, when it would be more than
+    MAX_TOOL_OUTPUT_VALUES JSON values, or when it holds a float JSON cannot
+    write (inf, nan); each with particle-academy/prism's message.
     """
     from prism.errors import PrismError
 
     if not _is_container(value):
-        return value
+        return _scalar(value)
     # By identity. Every container is reachable from ``value`` for the whole
     # walk, so no id is reused while it runs.
     copied: dict[int, tuple[Any, int, int, int]] = {}
     on_path: set[int] = {id(value)}
-    walked = 0
+    # Values JSON would write, a shared one once per place, as PHP counts them.
+    values = 1
     parents: list[_Frame] = []
-    frame = _Frame(value, None, 1)
+    frame = _Frame(value, None, 1, values)
     while True:
         if frame.at < len(frame.entries):
             key, child = frame.entries[frame.at]
             frame.at += 1
-            walked += 1
             if frame.is_dict and _is_cache_control(key):
-                frame.marks += 1
+                if keep_root_mark and not parents:
+                    frame.out[key] = child
+                else:
+                    frame.marks += 1
                 continue
             if not _is_container(child):
-                frame.out[key] = child
-                frame.size += 1
+                values = _counted(values + 1)
+                frame.out[key] = _scalar(child)
                 continue
             known = copied.get(id(child))
             if known is not None:
                 copy, height, marks, size = known
                 if frame.depth + height > MAX_TOOL_OUTPUT_DEPTH:
                     raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+                values = _counted(values + size)
                 frame.out[key] = copy
                 frame.height = max(frame.height, height + 1)
                 frame.marks += marks
-                frame.size += size
                 continue
             if id(child) in on_path or frame.depth + 1 > MAX_TOOL_OUTPUT_DEPTH:
                 raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+            values = _counted(values + 1)
             parents.append(frame)
             on_path.add(id(child))
-            frame = _Frame(child, key, frame.depth + 1)
+            frame = _Frame(child, key, frame.depth + 1, values)
             continue
 
         on_path.discard(id(frame.raw))
-        copied[id(frame.raw)] = (frame.out, frame.height, frame.marks, frame.size)
-        if frame.size > walked + MAX_TOOL_OUTPUT_EXPANSION:
-            raise PrismError.invalid_tool_output(MAX_TOOL_OUTPUT_DEPTH)
+        copied[id(frame.raw)] = (frame.out, frame.height, frame.marks, values - frame.counted + 1)
         if not parents:
             removed[0] += frame.marks
             return frame.out
@@ -257,7 +294,6 @@ def without_cache_marks(value: Any, removed: list[int]) -> Any:
         parent.out[frame.key] = frame.out
         parent.height = max(parent.height, frame.height + 1)
         parent.marks += frame.marks
-        parent.size += frame.size
         frame = parent
 
 

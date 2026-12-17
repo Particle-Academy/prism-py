@@ -249,15 +249,11 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
             if not _is_tool_result(block):
                 continue
             removed = [0]
-            copy: dict[str, Any] = {}
-            for key, item in dict.items(block):
-                if key == "cache_control":
-                    if isinstance(item, (PlacedMark, DerivedMark)):
-                        copy[key] = item
-                    else:
-                        removed[0] += 1
-                    continue
-                copy[key] = without_cache_marks(item, removed)
+            own = isinstance(dict.get(block, "cache_control"), (PlacedMark, DerivedMark))
+            # The whole block in one walk, as PHP strips it: its values are
+            # counted against one limit, and a value it shares between keys is
+            # copied once.
+            copy: dict[str, Any] = without_cache_marks(block, removed, keep_root_mark=own)
             content[b] = copy
             kind = str(copy.get("type"))
             tool_id = _scalar_id(copy.get("tool_use_id"))

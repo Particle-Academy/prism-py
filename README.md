@@ -103,8 +103,9 @@ output that reads differently a second time gets no mark through; a null
 `cache_control` goes too. A tool's string output is text and is sent as it is,
 whatever JSON it holds. None is counted or refused, and your messages are not
 modified. Tool output that refers to itself, nests deeper than 480
-containers (as particle-academy/prism counts them), or would expand through
-shared values past a million values more than were walked is refused with
+containers (as particle-academy/prism counts them), or would
+be more than 1,000,000 JSON values (a shared value counted once per place), or
+holds `inf` or `nan`, is refused with
 `invalid_tool_output` before anything is sent; a value shared by several
 references is copied once per read, and every reference gets the stripped copy.
 A mark on the tool-result block itself is kept only when you placed
@@ -113,8 +114,9 @@ Every stripped mark is reported as a warning on the `prism` logger, once per
 tool result however often it is sent, as the same line particle-academy/prism
 logs:
 `Prism: dropped 2 tool_output cache breakpoint(s) from "tool_result" "call_1" (tool output is data and never places a breakpoint).`
-The type and id are JSON-escaped, and C0, DEL, C1, U+2028/2029, the bidi
-controls and U+FEFF are written as `\uXXXX`, so an id cannot break, forge or
+The type and id are JSON strings with `"` and the backslash escaped, and C0,
+DEL, C1, U+061C, U+2028/2029, the bidi controls and U+FEFF written as
+`\uXXXX` (a tab too: no short forms), so an id cannot break, forge or
 visually reorder the line. `Request.dropped_cache_marks()` lists every
 stripped mark for every read; only the line is once per tool result. A dropped
 breakpoint is a warning naming its kind, location and rule, with a `count`.
