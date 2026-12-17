@@ -50,14 +50,16 @@ def results_in_call_order(messages: Sequence[Message]) -> list[Message]:
 
     A step is one assistant message's calls; it is answered by the tool-result
     messages after it, until the next assistant message carrying calls, and a
-    result never leaves its message. A result is placed by the step's only
-    call with its id; where the id repeats in the step, by the only such call
-    with its tool name. When any result of a message cannot be placed (it has
-    no name, its name is shared by several calls with its id, no call has its
-    id, or its call is already taken), the message keeps its order, and its
-    results are paired in order when ids are assigned. A step whose call ids
-    are all distinct is never reordered. Arguments never place a result. The
-    stored messages are not changed.
+    result never leaves its message. A result goes to the step's only call
+    with its id. Where the id repeats in the step, results and calls are
+    grouped by id and tool name as stored, and the results of a group fill its
+    calls in row order. A result cannot be placed when its id repeats and it
+    has no name, when no call has its id, or when its group has more results
+    than calls; then the whole message keeps its order. A step whose call ids
+    are all distinct is never reordered. The sort is stable, and arguments
+    never place a result. Results are then paired in order when ids are
+    assigned, and a contradiction is refused there. The stored messages are
+    not changed.
     """
     ordered = list(messages)
     step: _StepIndex | None = None
@@ -98,19 +100,24 @@ def _index(step: Sequence[ToolCall]) -> _StepIndex | None:
 def _places(results: Sequence[ToolResult], step: _StepIndex) -> list[int] | None:
     """Per result, the place in the step of the call it answers; None when one cannot be placed."""
     by_id, by_id_and_name = step
-    taken: set[int] = set()
+    # How many results of each group are placed so far: the next fills the
+    # group's next call.
+    filled: dict[str | tuple[str, str], int] = {}
     places: list[int] = []
     for result in results:
         same = by_id.get(result.tool_call_id, [])
-        if len(same) != 1:
+        if not same:
+            return None
+        key: str | tuple[str, str] = result.tool_call_id
+        if len(same) > 1:
             name = result.tool_name
             if not (isinstance(name, str) and name):
                 return None
-            same = by_id_and_name.get((result.tool_call_id, name), [])
-            if len(same) != 1:
-                return None
-        if same[0] in taken:
+            key = (result.tool_call_id, name)
+            same = by_id_and_name.get(key, [])
+        at = filled.get(key, 0)
+        if at >= len(same):
             return None
-        taken.add(same[0])
-        places.append(same[0])
+        filled[key] = at + 1
+        places.append(same[at])
     return places

@@ -227,8 +227,9 @@ def _map_assistant_message(
 
 
 def _function_call(call: ToolCall) -> dict[str, Any]:
+    # An empty item id is no item id: the key is left out, as input allows.
     return {
-        "id": call.id,
+        **({"id": call.id} if isinstance(call.id, str) and call.id != "" else {}),
         "call_id": call.result_id,
         "type": "function_call",
         "name": call.name,

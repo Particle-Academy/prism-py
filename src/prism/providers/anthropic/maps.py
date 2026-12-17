@@ -285,7 +285,9 @@ def map_messages(
                 }
             )
         elif isinstance(message, AssistantMessage):
-            _append_assistant(message, items, mark, dropped, view.stored.get(index))
+            _append_assistant(
+                message, items, mark, dropped, view.stored.get(index), view.appended.get(index)
+            )
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items, mark)
         else:
@@ -471,6 +473,7 @@ def _append_assistant(
     mark: Mapping[str, Any] | None = None,
     dropped: list[StrippedToolOutputMark] | None = None,
     wire_ids: StoredIds | None = None,
+    unheld: Sequence[ToolCall] | None = None,
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
@@ -484,6 +487,8 @@ def _append_assistant(
         _replayed_tool_output_without_marks(content_blocks, message, dropped)
         # Renamed after the marks are reported, which name the stored ids.
         apply_stored_ids(content_blocks, wire_ids)
+        # Each call no stored block holds, after them.
+        content_blocks.extend(_tool_use(call) for call in unheld or ())
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return
@@ -516,25 +521,25 @@ def _append_assistant(
     if message.content:
         content.append({"type": "text", "text": message.content})
 
-    for tool_call in message.tool_calls:
-        content.append(
-            {
-                "type": "tool_use",
-                # The CALL id. Anthropic echoes it back on the matching
-                # tool_result and rejects a mismatch rather than ignoring it.
-                "id": tool_call.id,
-                "name": tool_call.name,
-                # An OBJECT, not a JSON string. The Responses API takes a
-                # document nested inside a document; Anthropic takes the
-                # arguments themselves.
-                "input": tool_call.decoded_arguments(),
-            }
-        )
+    content.extend(_tool_use(tool_call) for tool_call in message.tool_calls)
 
     # A turn with neither text nor tool calls contributes nothing — Anthropic
     # rejects an empty content array.
     if content:
         items.append({"role": "assistant", "content": with_cache_control(content, mark)})
+
+
+def _tool_use(tool_call: ToolCall) -> dict[str, Any]:
+    return {
+        "type": "tool_use",
+        # The CALL id. Anthropic echoes it back on the matching tool_result and
+        # rejects a mismatch rather than ignoring it.
+        "id": tool_call.id,
+        "name": tool_call.name,
+        # An OBJECT, not a JSON string. The Responses API takes a document
+        # nested inside a document; Anthropic takes the arguments themselves.
+        "input": tool_call.decoded_arguments(),
+    }
 
 
 def _append_tool_results(

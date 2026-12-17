@@ -530,7 +530,7 @@ def _stored_calls(
     if form is WireForm.RESPONSES:
         calls = _stored_items(message, stored, used, view, index, renames)
     else:
-        calls = _stored_blocks(message, stored, used, latest, renames)
+        calls = _stored_blocks(message, stored, used, view, index, latest, renames)
 
     if renames:
         view.stored[index] = renames
@@ -611,11 +611,21 @@ def _stored_blocks(
     message: AssistantMessage,
     stored: list[Mapping[str, Any]],
     used: _Used,
+    view: WireView,
+    index: int,
     latest: _Answering | None,
     renames: StoredIds,
 ) -> list[_Call]:
-    """Anthropic: the turn's calls (tool_use, *_tool_use); then the results in it,
-    which pair with this turn's calls, or with the latest turn's when this one has none."""
+    """Anthropic: the turn's calls (tool_use, *_tool_use), then the calls no block
+    holds; then the results in it, which pair with this turn's calls, or with
+    the latest turn's when this one has none."""
+    for block in stored:
+        # A tool_use or tool_result block names its call, so it must have an
+        # id; other blocks may not.
+        if block.get("type") == "tool_use":
+            _usable_id(block.get("id"))
+        elif block.get("type") == "tool_result":
+            _usable_id(block.get("tool_use_id"))
     # A stored block's id, when it has one, must be one: an empty id is no id.
     blocks = [
         (p, block)
@@ -624,21 +634,42 @@ def _stored_blocks(
     ]
     tied = _tie(message.tool_calls, blocks, "input", _BLOCK_PASSES)
 
-    calls: list[_Call] = []
+    by_position: dict[int, _Call] = {}
     for position in _held_first(tied, blocks):
         block = stored[position]
         block_id = str(block.get("id"))
         wire_id = used.claim(block_id)
-        calls.append(
-            _Call(
-                pairs_as=block_id,
-                wire_id=wire_id,
-                name=block.get("name"),
-                arguments=_canonical_arguments(block.get("name"), block.get("input")),
-            )
+        by_position[position] = _Call(
+            pairs_as=block_id,
+            wire_id=wire_id,
+            name=block.get("name"),
+            arguments=_canonical_arguments(block.get("name"), block.get("input")),
         )
         if wire_id != block_id:
             renames[position] = {"id": wire_id}
+
+    # A call no stored block holds is sent after them, never left out.
+    in_order: list[_Call] = []
+    appended: list[ToolCall] = []
+    for at, tool_call in enumerate(message.tool_calls):
+        if at in tied:
+            in_order.append(by_position[tied[at]])
+            continue
+        wire_id = used.claim(_usable_id(tool_call.id))
+        in_order.append(
+            _Call(
+                pairs_as=tool_call.id,
+                wire_id=wire_id,
+                name=tool_call.name,
+                arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+            )
+        )
+        appended.append(tool_call if wire_id == tool_call.id else replace(tool_call, id=wire_id))
+    if appended:
+        view.appended[index] = appended
+
+    held = set(tied.values())
+    calls = in_order + [by_position[p] for p, _block in blocks if p not in held]
 
     answering = _Answering(calls) if calls else _answering_message(latest)
     for position, block in enumerate(stored):
