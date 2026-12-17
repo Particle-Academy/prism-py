@@ -811,3 +811,185 @@ def test_settling_never_modifies_the_callers_stored_content() -> None:
     _send(lambda r: r.with_messages(history))
 
     assert inner == {"type": "web_search_result", "url": "u", "cache_control": None}
+
+
+# -- tool output is data (G-391.2 ruling) -------------------------------------
+#
+# A cache_control arriving inside what a tool returned is stripped before the
+# wire, reported, never counted against the four and never a refusal. A mark
+# the caller placed through the cache API on a tool-result message stays
+# explicit.
+
+
+def _every_mark(body: dict[str, Any]) -> list[Any]:
+    """Every cache_control key anywhere in the body, tool inputs and schemas aside."""
+    found: list[Any] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key == "cache_control":
+                    found.append(item)
+                elif key not in ("input", "input_schema"):
+                    walk(item)
+
+    walk(body.get("tools"))
+    walk(body.get("system"))
+    walk(body.get("messages"))
+    if "cache_control" in body:
+        found.append(body["cache_control"])
+    return found
+
+
+def _five_marks() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "web_search_result",
+            "url": f"https://example.test/{i}",
+            "title": "t",
+            "encrypted_content": "e",
+            "cache_control": {"type": "ephemeral"},
+        }
+        for i in range(5)
+    ]
+
+
+def _searched(content: Any, own: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    result: dict[str, Any] = {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": content,
+    }
+    if own is not None:
+        result["cache_control"] = own
+    return [
+        {
+            "type": "server_tool_use",
+            "id": "srvtoolu_1",
+            "name": "web_search",
+            "input": {"query": "q"},
+        },
+        result,
+        {"type": "text", "text": "found"},
+    ]
+
+
+def _caller_budget(request: PendingRequest) -> PendingRequest:
+    return request.with_tools([Tool("a", "d").with_provider_options(_mark())]).with_system_prompts(
+        [SystemMessage("s").with_provider_options(_mark())]
+    )
+
+
+def test_a_local_tools_returned_cache_control_is_sent_as_text_never_as_a_breakpoint() -> None:
+    output = {"rows": _five_marks(), "cache_control": {"type": "ephemeral"}}
+    history = [
+        UserMessage("q").with_provider_options(_mark()),
+        AssistantMessage("", tool_calls=[ToolCall("a", "t", "{}")]),
+        ToolResultMessage([ToolResult("a", "t", {}, output)]),
+        AssistantMessage("r"),
+        UserMessage("n").with_provider_options(_mark()),
+    ]
+
+    body = _send(lambda r: _caller_budget(r).with_messages(history))
+
+    _assert_anthropic_would_accept(body)
+    assert len(_every_mark(body)) == 4
+    block = body["messages"][2]["content"][0]
+    assert isinstance(block["content"], str) and "cache_control" in block["content"]
+
+
+def test_marks_nested_in_replayed_server_tool_output_are_stripped_and_never_refused() -> None:
+    stored = _searched(_five_marks())
+    before = json.loads(json.dumps(stored))
+    history = [
+        UserMessage("q").with_provider_options(_mark()),
+        AssistantMessage("found", additional_content={"content_blocks": stored}),
+        UserMessage("n").with_provider_options(_mark()),
+    ]
+
+    body = _send(lambda r: _caller_budget(r).with_messages(history))
+
+    _assert_anthropic_would_accept(body)
+    # Only the caller's four reach the wire.
+    assert len(_every_mark(body)) == 4
+    sent = body["messages"][1]["content"][1]
+    assert sent["type"] == "web_search_tool_result"
+    assert ["cache_control" in row for row in sent["content"]] == [False] * 5
+    assert sent["content"][0]["url"] == "https://example.test/0"
+    # The caller's stored content, nested dicts included, is untouched.
+    assert stored == before
+
+
+def test_a_mark_stored_on_a_replayed_tool_result_block_itself_is_stripped() -> None:
+    stored = _searched([], {"type": "ephemeral", "ttl": "1h"})
+    before = json.loads(json.dumps(stored))
+    history = [
+        UserMessage("q"),
+        AssistantMessage("found", additional_content={"content_blocks": stored}),
+        UserMessage("n"),
+    ]
+
+    body = _send(lambda r: r.with_messages(history))
+
+    assert _every_mark(body) == []
+    assert stored == before
+
+
+def test_the_callers_explicit_tool_result_marks_stay_and_its_own_fifth_is_refused() -> None:
+    calls = [UserMessage("q"), AssistantMessage("", tool_calls=[ToolCall("a", "t", "{}")])]
+    kept = _send(
+        lambda r: r.with_messages(
+            [
+                *calls,
+                ToolResultMessage(
+                    [ToolResult("a", "t", {}, {"rows": _five_marks()})]
+                ).with_provider_options(_mark()),
+            ]
+        )
+    )
+    assert kept["messages"][2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+    by_option = _send(
+        lambda r: r.with_messages(
+            [*calls, ToolResultMessage([ToolResult("a", "t", {}, "x")])]
+        ).with_provider_options({"tool_result_cache_type": "ephemeral"})
+    )
+    assert by_option["messages"][2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+    # Tool output never rescues the caller from its own fifth mark.
+    _refused(
+        lambda r: _caller_budget(r).with_messages(
+            [
+                UserMessage("q").with_provider_options(_mark()),
+                AssistantMessage(
+                    "found", additional_content={"content_blocks": _searched(_five_marks())}
+                ),
+                UserMessage("n").with_provider_options(_mark()),
+                AssistantMessage("r"),
+                UserMessage("again").with_provider_options(_mark()),
+            ]
+        ),
+        "cache_breakpoint_conflict",
+    )
+
+
+def test_a_cache_api_mark_on_a_turn_ending_in_server_tool_output_stays() -> None:
+    stored = _searched(_five_marks())[:2]
+    before = json.loads(json.dumps(stored))
+    history = [
+        UserMessage("q"),
+        AssistantMessage("", additional_content={"content_blocks": stored}).with_provider_options(
+            _mark()
+        ),
+        UserMessage("n"),
+    ]
+
+    body = _send(lambda r: r.with_messages(history))
+
+    _assert_anthropic_would_accept(body)
+    assert body["messages"][1]["content"][1]["cache_control"] == {"type": "ephemeral"}
+    assert len(_every_mark(body)) == 1
+    assert stored == before
