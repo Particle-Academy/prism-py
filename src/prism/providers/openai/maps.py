@@ -17,7 +17,13 @@ from prism.providers.message_guards import (
 )
 from prism.providers.openai.replay import replayable_items
 from prism.providers.support import data_uri
-from prism.providers.wire_ids import StoredIds, WireForm, apply_stored_ids, unique_wire_ids
+from prism.providers.wire_ids import (
+    StoredIds,
+    WireForm,
+    apply_stored_ids,
+    refuse_repeated_wire_ids,
+    unique_wire_ids,
+)
 from prism.tool import Tool
 from prism.value_objects import (
     AssistantMessage,
@@ -67,12 +73,17 @@ def map_messages(
     stored_ids = [None] * len(system_prompts) + [
         view.stored.get(index) for index in range(len(conversation))
     ]
+    appended = [None] * len(system_prompts) + [
+        view.appended.get(index) for index in range(len(conversation))
+    ]
 
-    for message, wire_ids in zip([*system_prompts, *conversation], stored_ids, strict=True):
+    for message, wire_ids, unheld in zip(
+        [*system_prompts, *conversation], stored_ids, appended, strict=True
+    ):
         if isinstance(message, UserMessage):
             mapped.append(_map_user_message(message))
         elif isinstance(message, AssistantMessage):
-            mapped.extend(_map_assistant_message(message, wire_ids))
+            mapped.extend(_map_assistant_message(message, wire_ids, unheld))
         elif isinstance(message, ToolResultMessage):
             mapped.extend(_map_tool_result_message(message))
         elif isinstance(message, SystemMessage):
@@ -80,6 +91,7 @@ def map_messages(
         else:
             raise PrismError.unknown_message_type(type(message).__name__)
 
+    refuse_repeated_wire_ids(mapped)
     return mapped
 
 
@@ -158,7 +170,9 @@ def _map_document(document: Document) -> dict[str, Any]:
 
 
 def _map_assistant_message(
-    message: AssistantMessage, wire_ids: StoredIds | None = None
+    message: AssistantMessage,
+    wire_ids: StoredIds | None = None,
+    unheld: Sequence[ToolCall] | None = None,
 ) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
@@ -166,7 +180,8 @@ def _map_assistant_message(
         # Checked on what is replayed, as prism-ts checks it.
         refuse_ambiguous_stored_content(stored)
         apply_stored_ids(stored, wire_ids)
-        # The same replay every other path sends for unusable arguments.
+        # The same replay every other path sends for unusable arguments; then
+        # each call no stored item holds, after them.
         return [
             {
                 **item,
@@ -177,7 +192,7 @@ def _map_assistant_message(
             if item.get("type") == "function_call"
             else item
             for item in stored
-        ]
+        ] + [_function_call(call) for call in unheld or ()]
     mapped: list[dict[str, Any]] = []
 
     if message.tool_calls:
@@ -191,19 +206,7 @@ def _map_assistant_message(
                     }
                 )
 
-            for call in calls:
-                mapped.append(
-                    {
-                        "id": call.id,
-                        "call_id": call.result_id,
-                        "type": "function_call",
-                        "name": call.name,
-                        # A JSON STRING, not an object: the arguments are
-                        # double-encoded on this API. Missing that produces a
-                        # request OpenAI accepts and misreads.
-                        "arguments": canonical.encode(call.decoded_arguments() or {}),
-                    }
-                )
+            mapped.extend(_function_call(call) for call in calls)
 
     # An assistant turn that carries only tool calls contributes no item at all.
     # An empty output_text part is rejected by OpenAI.
@@ -216,6 +219,18 @@ def _map_assistant_message(
         )
 
     return mapped
+
+
+def _function_call(call: ToolCall) -> dict[str, Any]:
+    return {
+        "id": call.id,
+        "call_id": call.result_id,
+        "type": "function_call",
+        "name": call.name,
+        # A JSON STRING, not an object: the arguments are double-encoded on
+        # this API. Missing that produces a request OpenAI accepts and misreads.
+        "arguments": canonical.encode(call.decoded_arguments() or {}),
+    }
 
 
 def _group_by_reasoning_id(calls: Sequence[ToolCall]) -> list[tuple[str, list[ToolCall]]]:

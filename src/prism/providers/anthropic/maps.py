@@ -31,7 +31,13 @@ from prism.providers.message_guards import (
     refuse_reserved_attributes,
     refuse_role_keys,
 )
-from prism.providers.wire_ids import StoredIds, WireForm, apply_stored_ids, unique_wire_ids
+from prism.providers.wire_ids import (
+    StoredIds,
+    WireForm,
+    apply_stored_ids,
+    refuse_repeated_wire_ids,
+    unique_wire_ids,
+)
 from prism.tool import Tool
 from prism.value_objects import ToolCall
 from prism.value_objects.media_file import Document, Image
@@ -300,6 +306,7 @@ def map_messages(
         _mark_last_tool_result(items, tool_result_cache_type)
 
     _check_system_placement(items)
+    refuse_repeated_wire_ids(items)
 
     return items
 

@@ -21,7 +21,7 @@ from prism.providers.message_guards import (
     refuse_reserved_attributes,
 )
 from prism.providers.support import data_uri
-from prism.providers.wire_ids import WireForm, unique_wire_ids
+from prism.providers.wire_ids import WireForm, refuse_repeated_wire_ids, unique_wire_ids
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
 from prism.value_objects.messages import (
@@ -78,6 +78,7 @@ def map_messages(
     for message in [*system_prompts, *_conversation(messages)]:
         mapped.extend(_map_message(message))
 
+    refuse_repeated_wire_ids(mapped)
     return mapped
 
 

@@ -69,6 +69,9 @@ class ErrorCode(str, Enum):
     #: or a result sent under an id the request already used, refused before
     #: anything is sent, as prism-ts refuses it.
     DUPLICATE_TOOL_CALL_ID = "duplicate_tool_call_id"
+    #: A tool result naming a call of the request under another call's id,
+    #: refused before anything is sent, as prism-ts refuses it.
+    UNRESOLVED_TOOL_RESULT = "unresolved_tool_result"
     #: Provider tools declared on a request whose map has no provider-tools
     #: mapping, refused before anything is sent rather than dropped.
     PROVIDER_TOOLS_UNSUPPORTED = "provider_tools_unsupported"
@@ -220,6 +223,15 @@ class PrismError(Exception):
             ErrorCode.DUPLICATE_TOOL_CALL_ID,
             "Two tool calls or two tool results in this request would be sent with the same id,"
             " so they could not be told apart.",
+        )
+
+    @classmethod
+    def unresolved_tool_result(cls) -> PrismError:
+        """prism-ts's refusal (PrismError.unresolvedToolResult()), word for word. Names no ids."""
+        return cls(
+            ErrorCode.UNRESOLVED_TOOL_RESULT,
+            "A tool result in this request does not name exactly one of its tool calls,"
+            " so it could not be sent under that call.",
         )
 
     @classmethod

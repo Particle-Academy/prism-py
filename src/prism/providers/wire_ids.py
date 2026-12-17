@@ -19,15 +19,25 @@ which. The ids as stored are never changed; only the copy a provider is sent:
 - Each result is sent with its call's ids. A result pairs only with the latest
   assistant message carrying calls (on Responses, the latest run of calls no
   output came between); results sharing an id answer that id's
-  calls there in order.
+  calls there in message order.
 - Pairing is ambiguous, and the request is refused before anything is sent,
   when an id has results there but not one for each of its calls, or more
-  results than calls. A call with no result is sent as it always was.
+  results than calls, or when a result sharing an id with other calls states
+  a name or arguments other than those of the call it answers in order. A
+  call with no result is sent as it always was.
 - A result naming no call of that message is sent under its own id, which
-  joins USED; if that id is already in USED, the request is refused.
+  joins USED; if that id is already in USED, the request is refused. On
+  Responses, a result naming a call of that message under a call id that
+  call does not have is refused (``unresolved_tool_result``).
 - Stored provider content (Anthropic ``content_blocks``, Responses
-  ``output_items``) is sent as stored, its ids renamed by the same walk: a
-  stored block holding one of the message's calls takes that call's ids.
+  ``output_items``) is sent as stored, its ids renamed by the same walk. A
+  stored block or item holds one of the message's calls when it has that
+  call's id and the same arguments; held blocks take ids in the order of the
+  calls they hold, then the blocks holding none in stored order. On
+  Responses, a call no stored item holds is sent after them, and takes ids
+  after them.
+- :func:`refuse_repeated_wire_ids` checks the body as built: no call id, item
+  id or result id in it appears twice.
 
 A wire id depends only on what came before it, so a request sent again inside
 a longer one is sent again unchanged; and a request with no repeated id is sent
@@ -37,6 +47,8 @@ byte for byte as before.
 from __future__ import annotations
 
 import hashlib
+import json
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -54,6 +66,7 @@ __all__ = [
     "WireView",
     "apply_stored_ids",
     "mistral_wire_candidate",
+    "refuse_repeated_wire_ids",
     "unique_wire_ids",
     "wire_candidate",
 ]
@@ -177,14 +190,20 @@ class _Call:
     call_id: str | None = None
     wire_call_id: str | None = None
     answered: int = 0
+    #: The tool name, and the arguments as :func:`_canonical_arguments` reads them.
+    name: Any = None
+    arguments: str | None = None
 
 
 @dataclass
 class WireView:
-    """The messages as sent, and the stored ids each assistant message sends."""
+    """The messages as sent, the stored ids each assistant message sends, and
+    per Responses message replaying stored items, the calls no item holds,
+    under their wire ids, to send after them."""
 
     messages: list[Message]
     stored: dict[int, StoredIds] = field(default_factory=dict)
+    appended: dict[int, list[ToolCall]] = field(default_factory=dict)
 
 
 def apply_stored_ids(items: list[dict[str, Any]], ids: StoredIds | None) -> None:
@@ -303,12 +322,16 @@ def _assistant(
 ) -> list[_Call]:
     stored = _stored_list(message, form)
     if stored is not None:
-        return _stored_calls(stored, form, used, view, index, latest)
+        return _stored_calls(message, stored, form, used, view, index, latest)
 
     calls: list[_Call] = []
     renamed: list[ToolCall] = []
     for tool_call in message.tool_calls:
-        call = _Call(pairs_as=tool_call.id if _is_id(tool_call.id) else None)
+        call = _Call(
+            pairs_as=tool_call.id if _is_id(tool_call.id) else None,
+            name=tool_call.name,
+            arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+        )
         if form is WireForm.RESPONSES:
             call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
             call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id, tool_call.id)
@@ -364,7 +387,76 @@ def _is_result_block(kind: Any) -> bool:
     return kind == "tool_result" or (isinstance(kind, str) and kind.endswith("_tool_result"))
 
 
+def _canonical_arguments(name: Any, value: Any) -> str | None:
+    """Arguments as compared: the mapping they decode to, as sorted JSON; None when unreadable."""
+    probe = ToolCall("", name if isinstance(name, str) else "", ToolCall.storable_arguments(value))
+    try:
+        return json.dumps(
+            probe.decoded_arguments(), sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        )
+    except (PrismError, TypeError, ValueError):
+        return None
+
+
+#: How a stored entry and a call are compared by id: (the entry's id, the call's id).
+_IdPass = tuple[Callable[[Mapping[str, Any]], Any], Callable[[ToolCall], Any]]
+
+
+def _tie(
+    tool_calls: Sequence[ToolCall],
+    entries: list[tuple[int, Mapping[str, Any]]],
+    arguments_key: str,
+    passes: Sequence[_IdPass],
+) -> dict[int, int]:
+    """Per call, by its place in the message, the position of the stored entry holding it.
+
+    An entry holds a call when a pass finds them the same id and their
+    arguments are the same. Each pass runs over every call, in message order,
+    before the next; the first free entry in stored order is taken; an entry
+    holds one call at most.
+    """
+    taken: set[int] = set()
+    tied: dict[int, int] = {}
+    held_arguments = {
+        position: _canonical_arguments(entry.get("name"), entry.get(arguments_key))
+        for position, entry in entries
+    }
+    for entry_id, call_id in passes:
+        free: dict[tuple[str, str | None], deque[int]] = {}
+        for position, entry in entries:
+            key = entry_id(entry)
+            if position not in taken and _is_id(key):
+                free.setdefault((key, held_arguments[position]), deque()).append(position)
+        for at, tool_call in enumerate(tool_calls):
+            key = call_id(tool_call)
+            if at in tied or not _is_id(key):
+                continue
+            wanted = _canonical_arguments(tool_call.name, tool_call.arguments)
+            positions = free.get((key, wanted))
+            if positions:
+                tied[at] = positions.popleft()
+                taken.add(tied[at])
+    return tied
+
+
+def _own_call_id(tool_call: ToolCall) -> Any:
+    """The call id a call is sent with: its result id, else its own id."""
+    return tool_call.result_id if _is_id(tool_call.result_id) else tool_call.id
+
+
+#: An Anthropic block holds a call with its id.
+_BLOCK_PASSES: tuple[_IdPass, ...] = ((lambda block: block.get("id"), lambda call: call.id),)
+
+#: A Responses item holds a call with its call id; failing that, a call with no
+#: result id is held by an item whose id is the call's.
+_ITEM_PASSES: tuple[_IdPass, ...] = (
+    (lambda item: item.get("call_id"), _own_call_id),
+    (lambda item: item.get("id"), lambda call: None if _is_id(call.result_id) else call.id),
+)
+
+
 def _stored_calls(
+    message: AssistantMessage,
     stored: list[Mapping[str, Any]],
     form: WireForm,
     used: _Used,
@@ -375,60 +467,141 @@ def _stored_calls(
     """The ids of replayed stored content, renamed by the walk; the message is not rebuilt.
 
     A stored block holding a call is the call as sent, so it takes the call's
-    wire ids and its results pair with it.
+    wire ids and its results pair with it. The calls are returned in message
+    order, then the blocks holding none in stored order.
     """
     renames: StoredIds = {}
-    calls: list[_Call] = []
 
     if form is WireForm.RESPONSES:
-        for position, item in enumerate(stored):
-            if item.get("type") != "function_call":
-                continue
-            item_id = item.get("id")
-            call_id = _sendable_call_id(item.get("call_id"), item_id)
-            call = _Call(pairs_as=item_id if _is_id(item_id) else None, call_id=call_id)
-            call.wire_call_id, call.wire_id = _claim_responses(used, call_id, item_id)
-            fields: dict[str, str] = {}
-            if call.wire_id is not None and call.wire_id != item_id:
-                fields["id"] = call.wire_id
-            if call.wire_call_id != item.get("call_id"):
-                fields["call_id"] = call.wire_call_id
-            if fields:
-                renames[position] = fields
-            calls.append(call)
+        calls = _stored_items(message, stored, used, view, index, renames)
     else:
-        # Anthropic: the turn's calls (tool_use, *_tool_use) first, in order;
-        # then the results in it, which pair with this turn's calls, or with
-        # the latest turn's when this one has none.
-        for position, block in enumerate(stored):
-            block_id = block.get("id")
-            if not (_is_call_block(block.get("type")) and _is_id(block_id)):
-                continue
-            wire_id = used.claim(block_id)
-            calls.append(_Call(pairs_as=block_id, wire_id=wire_id))
-            if wire_id != block_id:
-                renames[position] = {"id": wire_id}
-        answering = calls or _answering_message(latest)
-        for position, block in enumerate(stored):
-            named = block.get("tool_use_id")
-            kind = block.get("type")
-            if not (_is_result_block(kind) and isinstance(named, str)):
-                continue
-            same = [call for call in answering if call.pairs_as == named]
-            if same:
-                wire: str = str(_next_unanswered(same).wire_id)
-            elif kind == "tool_result":
-                wire = used.take(named)
-            else:
-                # A server tool's result carried on past a paused turn: under
-                # the id its call was last sent under.
-                wire = used.latest.get(named, named)
-                used.add(wire)
-            if wire != named:
-                renames[position] = {"tool_use_id": wire}
+        calls = _stored_blocks(message, stored, used, latest, renames)
 
     if renames:
         view.stored[index] = renames
+    return calls
+
+
+def _held_first(tied: dict[int, int], entries: list[tuple[int, Mapping[str, Any]]]) -> list[int]:
+    """Stored positions in the order they take ids: those holding calls, in the
+    calls' order, then the rest in stored order."""
+    held = [tied[at] for at in sorted(tied)]
+    holding = set(held)
+    return held + [position for position, _entry in entries if position not in holding]
+
+
+def _stored_items(
+    message: AssistantMessage,
+    stored: list[Mapping[str, Any]],
+    used: _Used,
+    view: WireView,
+    index: int,
+    renames: StoredIds,
+) -> list[_Call]:
+    """Responses: the stored function_call items, then the calls no item holds."""
+    items = [(p, item) for p, item in enumerate(stored) if item.get("type") == "function_call"]
+    tied = _tie(message.tool_calls, items, "arguments", _ITEM_PASSES)
+
+    by_position: dict[int, _Call] = {}
+    for position in _held_first(tied, items):
+        item = stored[position]
+        item_id = item.get("id")
+        call_id = _sendable_call_id(item.get("call_id"), item_id)
+        call = _Call(
+            pairs_as=item_id if _is_id(item_id) else None,
+            call_id=call_id,
+            name=item.get("name"),
+            arguments=_canonical_arguments(item.get("name"), item.get("arguments")),
+        )
+        call.wire_call_id, call.wire_id = _claim_responses(used, call_id, item_id)
+        fields: dict[str, str] = {}
+        if call.wire_id is not None and call.wire_id != item_id:
+            fields["id"] = call.wire_id
+        if call.wire_call_id != item.get("call_id"):
+            fields["call_id"] = call.wire_call_id
+        if fields:
+            renames[position] = fields
+        by_position[position] = call
+
+    # Results name a held call by the call's own id.
+    for at, position in tied.items():
+        if _is_id(message.tool_calls[at].id):
+            by_position[position].pairs_as = message.tool_calls[at].id
+
+    # A call no stored item holds is sent after them, never left out.
+    in_order: list[_Call] = []
+    appended: list[ToolCall] = []
+    for at, tool_call in enumerate(message.tool_calls):
+        if at in tied:
+            in_order.append(by_position[tied[at]])
+            continue
+        call = _Call(
+            pairs_as=tool_call.id if _is_id(tool_call.id) else None,
+            call_id=_sendable_call_id(tool_call.result_id, tool_call.id),
+            name=tool_call.name,
+            arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+        )
+        call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id or "", tool_call.id)
+        wire_id = tool_call.id if call.wire_id is None else call.wire_id
+        appended.append(replace(tool_call, id=wire_id, result_id=call.wire_call_id))
+        in_order.append(call)
+    if appended:
+        view.appended[index] = appended
+
+    held = set(tied.values())
+    return in_order + [by_position[p] for p, _item in items if p not in held]
+
+
+def _stored_blocks(
+    message: AssistantMessage,
+    stored: list[Mapping[str, Any]],
+    used: _Used,
+    latest: list[_Call] | None,
+    renames: StoredIds,
+) -> list[_Call]:
+    """Anthropic: the turn's calls (tool_use, *_tool_use); then the results in it,
+    which pair with this turn's calls, or with the latest turn's when this one has none."""
+    blocks = [
+        (p, block)
+        for p, block in enumerate(stored)
+        if _is_call_block(block.get("type")) and _is_id(block.get("id"))
+    ]
+    tied = _tie(message.tool_calls, blocks, "input", _BLOCK_PASSES)
+
+    calls: list[_Call] = []
+    for position in _held_first(tied, blocks):
+        block = stored[position]
+        block_id = str(block.get("id"))
+        wire_id = used.claim(block_id)
+        calls.append(
+            _Call(
+                pairs_as=block_id,
+                wire_id=wire_id,
+                name=block.get("name"),
+                arguments=_canonical_arguments(block.get("name"), block.get("input")),
+            )
+        )
+        if wire_id != block_id:
+            renames[position] = {"id": wire_id}
+
+    answering = calls or _answering_message(latest)
+    for position, block in enumerate(stored):
+        named = block.get("tool_use_id")
+        kind = block.get("type")
+        if not (_is_result_block(kind) and isinstance(named, str)):
+            continue
+        same = [call for call in answering if call.pairs_as == named]
+        if same:
+            wire: str = str(_next_unanswered(same).wire_id)
+        elif kind == "tool_result":
+            wire = used.take(named)
+        else:
+            # A server tool's result carried on past a paused turn: under
+            # the id its call was last sent under.
+            wire = used.latest.get(named, named)
+            used.add(wire)
+        if wire != named:
+            renames[position] = {"tool_use_id": wire}
     return calls
 
 
@@ -449,6 +622,11 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call])
     by_call_id = form is WireForm.RESPONSES and _is_id(result.tool_call_result_id)
     # A Responses result names its call by call id when it has one.
     wanted = result.tool_call_result_id if by_call_id else named
+    if by_call_id and _is_id(named):
+        # A result naming a call of the message must carry that call's call id.
+        owners = [call for call in calls if call.pairs_as == named]
+        if owners and not any(call.call_id == wanted for call in owners):
+            raise PrismError.unresolved_tool_result()
     same = [
         call
         for call in calls
@@ -459,6 +637,9 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call])
     if same:
         # More results than calls for this id is refused here.
         call = _next_unanswered(same)
+        if len(same) > 1 and _contradicts(result, call):
+            # Same-id results pair in order; one stating another call is ambiguous.
+            raise PrismError.duplicate_tool_call_id()
         wire_id: Any = named
         if call.wire_id is not None and named == call.pairs_as:
             wire_id = call.wire_id
@@ -483,3 +664,60 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call])
     if _is_id(named):
         used.take(named)
     return result
+
+
+def _contradicts(result: ToolResult, call: _Call) -> bool:
+    """Whether a result states a name or arguments other than its call's.
+
+    A result stating no name, or no arguments, says nothing either way.
+    """
+    name = result.tool_name
+    if isinstance(name, str) and name and isinstance(call.name, str) and call.name != name:
+        return True
+    if result.args:
+        return _canonical_arguments(name, result.args) != call.arguments
+    return False
+
+
+def refuse_repeated_wire_ids(sent: Sequence[Any]) -> None:
+    """The last check on a built message list: no id appears twice where it names one thing.
+
+    Calls (tool_use and ``*_tool_use`` blocks, Chat Completions tool calls,
+    Responses function_call items by call id and item id) share one set;
+    results (tool_result and ``*_tool_result`` blocks, tool messages,
+    function_call_output items) another. A Responses item whose id is its call
+    id counts once.
+
+    :raises PrismError: ``duplicate_tool_call_id``. Names no ids.
+    """
+    calls: set[str] = set()
+    results: set[str] = set()
+
+    def once(seen: set[str], values: Sequence[Any]) -> None:
+        for value in dict.fromkeys(value for value in values if _is_id(value)):
+            if value in seen:
+                raise PrismError.duplicate_tool_call_id()
+            seen.add(value)
+
+    for entry in sent:
+        if not isinstance(entry, Mapping):
+            continue
+        kind = entry.get("type")
+        if kind == "function_call":
+            once(calls, (entry.get("call_id"), entry.get("id")))
+        elif kind == "function_call_output":
+            once(results, (entry.get("call_id"),))
+        elif entry.get("role") == "tool":
+            once(results, (entry.get("tool_call_id"),))
+        tool_calls = entry.get("tool_calls")
+        for call in tool_calls if isinstance(tool_calls, list) else ():
+            if isinstance(call, Mapping):
+                once(calls, (call.get("id"),))
+        content = entry.get("content")
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, Mapping):
+                continue
+            if _is_call_block(block.get("type")):
+                once(calls, (block.get("id"),))
+            elif _is_result_block(block.get("type")):
+                once(results, (block.get("tool_use_id"),))

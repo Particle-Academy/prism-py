@@ -38,7 +38,7 @@ from prism.providers.openai.response import validate_response_body
 from prism.providers.prompt_cache import openai_prompt_cache
 from prism.providers.provider_tools import refuse_provider_tools
 from prism.providers.support import data_uri
-from prism.providers.wire_ids import WireForm, unique_wire_ids
+from prism.providers.wire_ids import WireForm, refuse_repeated_wire_ids, unique_wire_ids
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 from prism.text.response import Response
@@ -197,6 +197,7 @@ def map_chat_messages(
         else:
             raise PrismError.unknown_message_type(type(message).__name__)
 
+    refuse_repeated_wire_ids(mapped)
     return mapped
 
 
