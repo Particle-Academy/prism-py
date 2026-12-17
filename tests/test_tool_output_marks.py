@@ -1392,3 +1392,100 @@ def test_a_variant_type_is_refused_whatever_the_replay_rules_ahead_of_it_decide(
         _replay(recorder, blocks)
 
     _assert_unreplayable(recorder, refused)
+
+
+# The shared key rule, pinned for all three languages: at every position a
+# mapper reads stored content by key, (a) a key holding any non-ASCII code
+# point is refused; (b) two keys equal once A-Z alone is lower-cased are
+# refused; (c) an ASCII key whose A-Z-lower-cased form is a structural key
+# without being it is refused. No Unicode fold: there is no list of the folds
+# decoders use (Java reads a dotless i key as "ID" ignoring case), so none is
+# guessed at.
+_NON_ASCII_KEYS = {
+    "dotless i": "\u0131d",
+    "Kelvin sign": "\u212aind",
+    "long s": "\u017fignature",
+    "fullwidth": "\uff49\uff44",
+    "accented, structural nowhere": "caf\u00e9",
+    "zero width joiner": "na\u200dme",
+}
+_KEY_SETS = {
+    **{name: {key: "x"} for name, key in _NON_ASCII_KEYS.items()},
+    "two keys equal once A-Z is lower-cased": {"Note": "a", "note": "b"},
+    "ID": {"ID": "x"},
+    "Call_Id": {"Call_Id": "x"},
+    "TYPE": {"TYPE": "text"},
+}
+_KEPT_KEYS = {
+    "plain": {"note": "a"},
+    "upper case, not structural, alone": {"Note": "a"},
+    "NUL-free ASCII punctuation": {"x-y.z": "a"},
+}
+
+
+def _keyed_block(position: str, extra: dict[str, Any]) -> tuple[str, list[Any]]:
+    if position == "thinking_blocks":
+        return position, [{"type": "thinking", "thinking": "t", "signature": "s", **extra}]
+    return position, [{"type": "text", "text": "t", **extra}]
+
+
+def _send_keyed(recorder: Recorder, position: str, extra: dict[str, Any]) -> None:
+    if position == "output_items":
+        recorder.reply = OPENAI_OK
+        recorder.requests.clear()
+        item = {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "t"}],
+            **extra,
+        }
+        Prism.text().using("openai", "gpt-test").with_messages(
+            [
+                UserMessage("q"),
+                AssistantMessage("", additional_content={"output_items": [item]}),
+                UserMessage("n"),
+            ]
+        ).as_text()
+        return
+    key, blocks = _keyed_block(position, extra)
+    _replay(recorder, blocks, key=key)
+
+
+_POSITIONS = ["content_blocks", "thinking_blocks", "output_items"]
+
+
+@pytest.mark.parametrize("keys", list(_KEY_SETS.values()), ids=list(_KEY_SETS))
+@pytest.mark.parametrize("position", _POSITIONS)
+def test_a_stored_key_outside_the_shared_ascii_rule_is_refused(
+    recorder: Recorder, position: str, keys: dict[str, Any]
+) -> None:
+    with pytest.raises(PrismError) as refused:
+        _send_keyed(recorder, position, keys)
+
+    _assert_unreplayable(recorder, refused)
+
+
+@pytest.mark.parametrize("keys", list(_KEPT_KEYS.values()), ids=list(_KEPT_KEYS))
+@pytest.mark.parametrize("position", _POSITIONS)
+def test_a_stored_key_inside_the_shared_ascii_rule_is_sent(
+    recorder: Recorder, position: str, keys: dict[str, Any]
+) -> None:
+    _send_keyed(recorder, position, keys)
+
+    assert len(recorder.requests) == 1
+
+
+def test_a_non_ascii_key_inside_an_opaque_value_is_not_judged(recorder: Recorder) -> None:
+    _replay(
+        recorder,
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "lookup",
+                "input": {"caf\u00e9": 1, "\u0131d": 2, "ID": 3},
+            }
+        ],
+    )
+
+    assert len(recorder.requests) == 1
