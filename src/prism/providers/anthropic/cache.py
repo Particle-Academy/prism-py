@@ -220,8 +220,19 @@ def _walk(value: Any, section: str) -> Iterator[tuple[dict[str, Any], _Place]]:
 
 
 def is_tool_result_block(block: Any) -> bool:
-    """A client tool's (``tool_result``) or a server or MCP tool's (``*_tool_result``) block."""
-    kind = block.get("type") if isinstance(block, dict) else None
+    """A tool result, known by its position rather than by its type's name.
+
+    A block is one when it holds a top-level ``tool_use_id`` (it answers a
+    call, whatever its type), or when its type is ``tool_result`` or ends in
+    ``_tool_result`` (a client tool's, a server or MCP tool's). Everything in
+    one is tool output, so a stored block cannot pass a mark through by
+    naming its type something new.
+    """
+    if not isinstance(block, dict):
+        return False
+    if dict.__contains__(block, "tool_use_id"):
+        return True
+    kind = dict.get(block, "type")
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
 
 

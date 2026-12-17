@@ -116,6 +116,15 @@ A replayed reply (`content_blocks`, `thinking_blocks`) is sent without the
 `cache_control` it was stored with; only that key goes, the rest as stored.
 A mark on the tool-result block itself is kept only when you placed
 it (`cacheType` on a tool result message, or `tool_result_cache_type`).
+In tool output the key is a mark in any ASCII case (`Cache_Control`,
+`CACHE_CONTROL`), and each one is removed and counted; only A-Z is folded, so a
+key with any other character is data. A replayed block is a tool result when it
+holds a top-level `tool_use_id`, or its type is `tool_result` or ends in
+`_tool_result`, so a stored block cannot carry a mark through by naming its type
+something new; any other replayed block loses only its own `cache_control`, and
+the input of a `tool_use`, `server_tool_use` or `mcp_tool_use` is sent as
+stored. Each tool result's output is read once per call: the body and the
+report are built from that one read.
 Replayed stored content whose block or item `type` is not one plain lower-case
 name, or that holds a key with a non-ASCII code point or keys a case-insensitive decoder could read differently, is
 refused with `unreplayable_stored_content`, so whether a block is tool output

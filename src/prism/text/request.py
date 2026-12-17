@@ -48,8 +48,8 @@ class _Messages:
         if request is None:
             # The dataclass default: no messages.
             return ()
-        messages, dropped = _Messages.read(request, report=True)
         state = request.__dict__
+        messages, dropped = _Messages.read(request, report=True)
         if state.get("_cache_mark_hook") is not None and not state.get("_cache_marks_reported"):
             state["_cache_marks_reported"] = True
             if state.get("_cache_marks_held") is not None:
@@ -60,13 +60,24 @@ class _Messages:
 
     def __set__(self, request: Request, value: Iterable[Message]) -> None:
         request.__dict__["_messages"] = tuple(value)
+        request.__dict__.pop("_call_read", None)
 
     @staticmethod
     def read(
         request: Request, *, report: bool = False
     ) -> tuple[tuple[Message, ...], list[StrippedToolOutputMark]]:
-        stored: tuple[Message, ...] = request.__dict__.get("_messages", ())
+        state = request.__dict__
+        read: tuple[tuple[Message, ...], list[StrippedToolOutputMark]] | None = state.get(
+            "_call_read"
+        )
+        if read is not None:
+            # This call's one read: the body, the report and every later read
+            # in the call share it, so they cannot be told different things.
+            return read[0], list(read[1])
+        stored: tuple[Message, ...] = state.get("_messages", ())
         stripped, dropped = without_tool_output_marks(stored, report=report)
+        if report and state.get("_call_started"):
+            state["_call_read"] = (tuple(stripped), list(dropped))
         return tuple(stripped), dropped
 
 
@@ -119,6 +130,9 @@ class Request:
         are unchanged by it.
         """
         self.__dict__["_cache_mark_hook"] = hook
+        # The call starts here: its first read of the messages is its only one.
+        self.__dict__["_call_started"] = True
+        self.__dict__.pop("_call_read", None)
         self.__dict__["_cache_marks_reported"] = False
         self.__dict__["_cache_marks_held"] = None
         self.__dict__["_cache_marks_delivered"] = []

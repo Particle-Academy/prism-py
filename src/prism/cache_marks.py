@@ -187,8 +187,26 @@ def log_tool_output_marks(count: int, kind: str, tool_id: str) -> None:
         logger.warning("%s", tool_output_line(count, kind, tool_id))
 
 
+#: A-Z to a-z and nothing else: the shared rule, no Unicode fold.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
 def _is_cache_control(key: Any) -> bool:
-    # Compared as the str JSON writes, whatever a subclass says about itself.
+    """Whether ``key`` is the mark key in any ASCII case (``Cache_Control`` too).
+
+    A decoder that matches keys without regard to case reads any of them as
+    the mark, so in tool output each one goes. A-Z alone is lower-cased, as
+    the stored-key rule lowers it: a key holding anything else is data.
+    Compared as the str JSON writes, whatever a subclass says about itself.
+    """
+    return (
+        isinstance(key, str)
+        and str.__len__(key) == len("cache_control")
+        and str.translate(key, _ASCII_LOWER) == "cache_control"
+    )
+
+
+def _is_exact_cache_control(key: Any) -> bool:
     return isinstance(key, str) and str.__eq__(key, "cache_control") is True
 
 
@@ -315,6 +333,9 @@ def _scalar(value: Any) -> Any:
 def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool = False) -> Any:
     """A plain copy of ``value``, as JSON would send it, without any ``cache_control`` key.
 
+    The key in any ASCII case (``Cache_Control``, ``CACHE_CONTROL``) is a mark
+    too, removed and counted like it.
+
     ``removed[0]`` grows by one for each key removed in each place it is sent
     (a null one too, as particle-academy/prism counts it).
 
@@ -338,7 +359,8 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     copies afresh. Iterative, linear in the containers and entries walked.
 
     With ``keep_root_mark``, a ``cache_control`` on ``value`` itself is kept as
-    it is, neither walked nor counted (a mark the cache API placed on the block).
+    it is, neither walked nor counted (a mark the cache API placed on the
+    block); only that exact key, never another case of it.
 
     Raises PrismError ``invalid_tool_output`` when the output refers to itself
     or nests deeper than MAX_TOOL_OUTPUT_DEPTH (an object that resolves to
@@ -367,7 +389,7 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
             key, child = frame.entries[frame.at]
             frame.at += 1
             if frame.is_dict and _is_cache_control(key):
-                if keep_root_mark and not parents:
+                if keep_root_mark and not parents and _is_exact_cache_control(key):
                     frame.out[key] = child
                 else:
                     frame.marks += 1

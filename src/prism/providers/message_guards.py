@@ -146,6 +146,7 @@ _STRUCTURAL_KEYS = frozenset(
         "content",
         "output",
         "role",
+        "cache_control",
     }
 )
 
