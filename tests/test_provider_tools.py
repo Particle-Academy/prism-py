@@ -41,6 +41,21 @@ CHAT_OK: dict[str, Any] = {
     ],
     "usage": {"prompt_tokens": 1, "completion_tokens": 1},
 }
+OPENAI_OK: dict[str, Any] = {
+    "id": "resp_1",
+    "model": "m",
+    "status": "completed",
+    "output": [
+        {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": "ok"}],
+        }
+    ],
+    "usage": {"input_tokens": 1, "output_tokens": 1},
+}
 SCHEMA = ObjectSchema("person", "A person", (StringSchema("name", "Their name"),), ())
 
 #: The map has no provider-tools mapping: (name, provider, model, config).
@@ -48,6 +63,7 @@ UNSUPPORTED = [
     ("mistral", "mistral", "mistral-large-latest", {}),
     ("openai-chat", "openai", "gpt-test", {"api_format": "chat_completions"}),
 ]
+LABELS = {"mistral": "Mistral", "openai-chat": "OpenAI Chat Completions"}
 
 
 class Recorder:
@@ -130,17 +146,61 @@ def test_anthropic_sends_provider_tools_before_the_callers_tools(recorder: Recor
     assert names == ["web_search", "lookup"]
 
 
-@pytest.mark.parametrize("key", ["type", "name", "Type", "NAME"])
-def test_an_option_naming_a_declared_key_is_refused_and_nothing_is_sent(
-    recorder: Recorder, key: str
+def _reserved(key: str) -> str:
+    return f"A provider tool option may not set `{key}`; set it on the provider tool itself."
+
+
+@pytest.mark.parametrize(
+    ("options", "key"),
+    [
+        ({"type": "bash_20250124"}, "type"),
+        ({"name": "bash"}, "name"),
+        ({"max_uses": 1, "name": "bash", "type": "bash_20250124"}, "type"),
+    ],
+)
+def test_anthropic_refuses_an_option_setting_a_declared_key(
+    recorder: Recorder, options: dict[str, Any], key: str
 ) -> None:
-    tool = ProviderTool("web_fetch_20250910", "web_fetch", {key: "bash_20250124"})
+    tool = ProviderTool("web_fetch_20250910", "web_fetch", options)
     with pytest.raises(PrismError) as raised:
         _anthropic_tools(recorder, [tool])
 
-    assert raised.value.code == "provider_tool_reserved_option"
+    assert raised.value.code == "reserved_provider_tool_option"
+    assert raised.value.message == _reserved(key)
     assert recorder.requests == []
-    assert "bash" not in str(raised.value)
+
+
+def _responses_tools(recorder: Recorder, tools: list[ProviderTool]) -> list[Any]:
+    recorder.reply = OPENAI_OK
+    Prism.text().using("openai", "gpt-test").with_prompt("q").with_provider_tools(tools).as_text()
+    assert len(recorder.requests) == 1
+    body = recorder.requests[0].body
+    assert body is not None
+    sent: list[Any] = json.loads(body.decode("utf-8"))["tools"]
+    return sent
+
+
+def test_openai_responses_refuses_an_option_setting_the_type(recorder: Recorder) -> None:
+    tool = ProviderTool("web_search_preview", options={"type": "code_interpreter"})
+    with pytest.raises(PrismError) as raised:
+        _responses_tools(recorder, [tool])
+
+    assert raised.value.code == "reserved_provider_tool_option"
+    assert raised.value.message == _reserved("type")
+    assert recorder.requests == []
+
+
+def test_only_the_declared_keys_themselves_are_reserved(recorder: Recorder) -> None:
+    """As the reference: keys are case-sensitive on the wire, so `Type` sets nothing declared."""
+    tool = ProviderTool("web_fetch_20250910", "web_fetch", {"Type": "x", "NAME": "y"})
+
+    assert _anthropic_tools(recorder, [tool]) == [
+        {"type": "web_fetch_20250910", "name": "web_fetch", "Type": "x", "NAME": "y"}
+    ]
+    recorder.requests.clear()
+    assert _responses_tools(recorder, [ProviderTool("web_search_preview", "n", {"name": 1})]) == [
+        {"type": "web_search_preview", "name": 1}
+    ]
 
 
 def _send_unsupported(route: Any, mode: str, tools: list[ProviderTool]) -> None:
@@ -174,38 +234,30 @@ def test_a_map_with_no_provider_tools_refuses_and_sends_nothing(
         _send_unsupported(route, mode, [ProviderTool("web_search_preview")])
 
     assert raised.value.code == "provider_tools_unsupported"
+    assert raised.value.message == (
+        f"{LABELS[route[0]]} has no mapping for provider tools, so the request was not sent."
+    )
     assert recorder.requests == []
 
 
 @pytest.mark.parametrize(
-    ("name", "shown"),
+    "declared",
     [
-        ("web" + chr(0x0A) + "search", "web" + chr(0x5C) + "u000asearch"),
-        ("web" + chr(0x202E) + "hcraes", "web" + chr(0x5C) + "u202ehcraes"),
-        ("w" + chr(0x2028) + chr(0xFEFF) + chr(0x7F) + chr(0x85), None),
+        "web" + chr(0x0A) + "search",
+        "web" + chr(0x202E) + "hcraes",
+        "w" + chr(0x2028) + chr(0xFEFF) + chr(0x7F) + chr(0x85),
+        "a" * 10_240,
     ],
-    ids=["newline", "bidi", "separators"],
+    ids=["newline", "bidi", "separators", "10kb"],
 )
-def test_the_refusal_shows_the_tool_escaped(recorder: Recorder, name: str, shown: str) -> None:
-    with pytest.raises(PrismError) as raised:
-        _send_unsupported(UNSUPPORTED[0], "text", [ProviderTool(name)])
+def test_a_refusal_shows_nothing_the_host_declared(recorder: Recorder, declared: str) -> None:
+    with pytest.raises(PrismError) as unsupported:
+        _send_unsupported(UNSUPPORTED[0], "text", [ProviderTool(declared, declared)])
+    with pytest.raises(PrismError) as reserved:
+        _anthropic_tools(recorder, [ProviderTool(declared, declared, {"name": declared})])
 
-    message = raised.value.message
-    if shown is not None:
-        assert shown in message
-    for code_point in (0x0A, 0x202E, 0x2028, 0xFEFF, 0x7F, 0x85):
-        assert chr(code_point) not in message
+    assert unsupported.value.message == (
+        "Mistral has no mapping for provider tools, so the request was not sent."
+    )
+    assert reserved.value.message == _reserved("name")
     assert recorder.requests == []
-
-
-def test_the_refusal_shows_at_most_128_characters_of_the_tool(recorder: Recorder) -> None:
-    name = "a" * 129 + "b" * 10_240
-    with pytest.raises(PrismError) as raised:
-        _send_unsupported(UNSUPPORTED[0], "text", [ProviderTool(name)])
-
-    message = raised.value.message
-    assert "a" * 128 in message
-    assert "a" * 129 not in message
-    assert "ab" not in message
-    assert "bb" not in message
-    assert len(message) < 400
