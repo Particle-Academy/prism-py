@@ -32,7 +32,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "81c1817aee3805caaef05694f0beb3e772a5fc45ff10e94b4bfcca480ab8ef29"
+VECTORS_SHA256 = "0bb39adadce8165a9e912409d0282e331a094d46a82e46f38930709ec52bf371"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -894,7 +894,9 @@ def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
                 ToolCall(
                     call["id"],
                     call["name"],
-                    dict(call["arguments"]),
+                    call["arguments"]
+                    if isinstance(call["arguments"], str)
+                    else dict(call["arguments"]),
                     result_id=call.get("call_id"),
                     reasoning_id=call.get("reasoning_id"),
                     reasoning_summary=[] if call.get("reasoning_id") else None,

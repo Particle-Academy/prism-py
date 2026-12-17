@@ -1,0 +1,360 @@
+"""A provider response whose tool call has no id, or an empty one, gets a minted id.
+
+The id is random, so it is checked by shape: ``<provider>_`` and a ULID (26
+uppercase Crockford base-32 characters), or for Mistral the last nine
+characters of one. Driven through the public send, complete and streamed, by
+the shared vectors' ``core.minted`` section and by the Responses and Anthropic
+cases below; each response is then replayed as history, and that request is
+sent carrying the minted ids.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from prism import (
+    AssistantMessage,
+    HttpRequest,
+    HttpResponse,
+    Prism,
+    ToolCall,
+    ToolResult,
+    ToolResultMessage,
+    UserMessage,
+    canonical,
+)
+from prism.http import HttpStreamResponse
+from prism.streaming.events import ToolCallEvent
+from prism.value_objects import Message
+
+VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures" / "wire-id-vectors.json").read_bytes().decode("utf-8")
+)
+MINTED = VECTORS["core"]["minted"]["vectors"]
+
+ULID = "[0-9A-HJKMNP-TV-Z]{26}"
+
+#: route -> (provider, config)
+ROUTES: dict[str, tuple[str, dict[str, Any]]] = {
+    "openai-chat": ("openai", {"api_format": "chat_completions"}),
+    "mistral": ("mistral", {}),
+    "openai-responses": ("openai", {}),
+    "anthropic": ("anthropic", {}),
+}
+
+USAGE_CHAT = {"prompt_tokens": 1, "completion_tokens": 1}
+OK = {
+    "openai-chat": {
+        "id": "c",
+        "model": "m",
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+        ],
+        "usage": USAGE_CHAT,
+    },
+    "openai-responses": {
+        "id": "r",
+        "model": "m",
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "ok"}],
+            }
+        ],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    },
+    "anthropic": {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "m",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    },
+}
+OK["mistral"] = OK["openai-chat"]
+
+
+class Transport:
+    """Answers with the bodies given, in turn; records each request."""
+
+    def __init__(self, *bodies: dict[str, Any]) -> None:
+        self.bodies = list(bodies)
+        self.requests: list[HttpRequest] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.requests.append(request)
+        return HttpResponse(status=200, body=canonical.encode(self.bodies.pop(0)).encode("utf-8"))
+
+
+class StreamTransport:
+    def __init__(self, frames: list[str]) -> None:
+        self.frames = frames
+
+    def stream(self, request: HttpRequest) -> HttpStreamResponse:
+        return HttpStreamResponse(status=200, headers={}, chunks=iter(["".join(self.frames)]))
+
+
+@pytest.fixture(autouse=True)
+def keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"):
+        monkeypatch.setenv(name, "k")
+    yield
+
+
+def _data(events: list[dict[str, Any]]) -> list[str]:
+    return [f"data: {canonical.encode(event)}\n\n" for event in events]
+
+
+def _chat_complete(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    # A reply carrying tool calls that finished on "stop", as compatible
+    # servers send it; one finishing on tool calls is refused before any call
+    # is returned.
+    return {
+        "id": "c",
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": None, "tool_calls": calls},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": USAGE_CHAT,
+    }
+
+
+def _chat_streamed(calls: list[dict[str, Any]]) -> list[str]:
+    deltas = [{**call, "index": at} for at, call in enumerate(calls)]
+    return [
+        *_data(
+            [
+                {
+                    "id": "c",
+                    "model": "m",
+                    "choices": [
+                        {"index": 0, "delta": {"tool_calls": deltas}, "finish_reason": None}
+                    ],
+                },
+                {
+                    "id": "c",
+                    "model": "m",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                },
+            ]
+        ),
+        "data: [DONE]\n\n",
+    ]
+
+
+def _received(route: str, delivery: str, complete: Any, streamed: list[str]) -> list[ToolCall]:
+    provider, config = ROUTES[route]
+    if delivery == "complete":
+        response = (
+            Prism.text()
+            .using(provider, "m", {**config, "transport": Transport(complete)})
+            .with_prompt("go")
+            .as_text()
+        )
+        return list(response.tool_calls)
+    return [
+        event.tool_call
+        for event in Prism.text()
+        .using(provider, "m", {**config, "stream_transport": StreamTransport(streamed)})
+        .with_prompt("go")
+        .as_stream()
+        if isinstance(event, ToolCallEvent)
+    ]
+
+
+def _replayed(route: str, calls: list[ToolCall]) -> dict[str, Any]:
+    """The calls replayed as history, each answered: the next request, which is sent."""
+    provider, config = ROUTES[route]
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=calls),
+        ToolResultMessage(
+            [
+                ToolResult(call.id, call.name, {}, f"ok {at}", tool_call_result_id=call.result_id)
+                for at, call in enumerate(calls)
+            ]
+        ),
+    ]
+    transport = Transport(OK[route])
+    Prism.text().using(provider, "m", {**config, "transport": transport}).with_messages(
+        messages
+    ).as_text()
+    assert len(transport.requests) == 1
+    body = transport.requests[0].body
+    assert body is not None
+    sent: dict[str, Any] = json.loads(body.decode("utf-8"))
+    return sent
+
+
+def _check(route: str, calls: list[ToolCall], pattern: str, expected: int) -> dict[str, Any]:
+    ids = [call.id for call in calls]
+    assert len(ids) == expected
+    assert all(re.fullmatch(pattern, each) for each in ids), ids
+    assert len(set(ids)) == len(ids)
+    return _replayed(route, calls)
+
+
+@pytest.mark.parametrize("delivery", ["complete", "streamed"])
+@pytest.mark.parametrize("vector", MINTED, ids=[vector["id"] for vector in MINTED])
+def test_every_minted_vector_mints_ids_of_its_shape_and_replays_them(
+    vector: dict[str, Any], delivery: str
+) -> None:
+    assert delivery in vector["delivery"]
+    shape = vector["expected"]["shape"]
+    assert shape["unique_in_step"] is True
+    assert shape["replay"] == "sent"
+    calls_given = vector["response"]["tool_calls"]
+
+    calls = _received(
+        vector["provider"],
+        delivery,
+        _chat_complete(calls_given),
+        _chat_streamed(calls_given),
+    )
+    body = _check(vector["provider"], calls, shape["id_pattern"], len(calls_given))
+
+    sent_calls = [call["id"] for call in body["messages"][1]["tool_calls"]]
+    sent_results = [m["tool_call_id"] for m in body["messages"] if m["role"] == "tool"]
+    assert sent_calls == [call.id for call in calls]
+    assert sent_results == sent_calls
+
+
+def test_a_provider_id_is_kept_as_given() -> None:
+    given = [{"id": "call_1", "type": "function", "function": {"name": "p", "arguments": "{}"}}]
+    for delivery in ("complete", "streamed"):
+        calls = _received("openai-chat", delivery, _chat_complete(given), _chat_streamed(given))
+        assert [call.id for call in calls] == ["call_1"]
+
+
+def test_two_minted_mistral_ids_differ_from_any_derived_from_step_or_place() -> None:
+    given = [{"type": "function", "function": {"name": "p", "arguments": "{}"}}]
+    first = _received("mistral", "streamed", None, _chat_streamed(given))
+    second = _received("mistral", "streamed", None, _chat_streamed(given))
+    assert first[0].id != second[0].id
+
+
+# ---------------------------------------------------------------------------
+# Responses and Anthropic
+# ---------------------------------------------------------------------------
+
+RESPONSES_ITEMS = [
+    {"type": "function_call", "call_id": "c1", "name": "probe", "arguments": "{}"},
+    {"type": "function_call", "id": "", "call_id": "c2", "name": "probe", "arguments": "{}"},
+]
+
+
+def _responses_complete() -> dict[str, Any]:
+    return {
+        "id": "r",
+        "model": "m",
+        "status": "completed",
+        # The calls followed by a message: a reply that finished on its text.
+        "output": [
+            *({**item, "status": "completed"} for item in RESPONSES_ITEMS),
+            *OK["openai-responses"]["output"],
+        ],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+def test_a_responses_call_with_no_item_id_gets_a_minted_one_and_keeps_its_call_id() -> None:
+    calls = _received("openai-responses", "complete", _responses_complete(), [])
+    body = _check("openai-responses", calls, f"openai_{ULID}", 2)
+
+    assert [call.result_id for call in calls] == ["c1", "c2"]
+    assert [item["call_id"] for item in body["input"] if item.get("type") == "function_call"] == [
+        "c1",
+        "c2",
+    ]
+
+
+def test_a_streamed_responses_call_with_no_id_gets_a_minted_one() -> None:
+    frames = _data(
+        [
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {"type": "function_call", "name": "probe", "arguments": "{}"},
+            },
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            },
+        ]
+    )
+    calls = _received("openai-responses", "streamed", None, frames)
+    _check("openai-responses", calls, f"openai_{ULID}", 1)
+
+
+ANTHROPIC_BLOCKS = [
+    {"type": "tool_use", "name": "probe", "input": {"q": "a"}},
+    {"type": "tool_use", "id": "", "name": "probe", "input": {"q": "b"}},
+]
+
+
+def test_an_anthropic_call_with_no_id_gets_a_minted_one() -> None:
+    complete = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "m",
+        "content": ANTHROPIC_BLOCKS,
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    calls = _received("anthropic", "complete", complete, [])
+    body = _check("anthropic", calls, f"anthropic_{ULID}", 2)
+
+    sent = [b["id"] for b in body["messages"][1]["content"] if b.get("type") == "tool_use"]
+    assert sent == [call.id for call in calls]
+
+
+def test_a_streamed_anthropic_call_with_no_id_gets_a_minted_one() -> None:
+    frames = _data(
+        [
+            {"type": "message_start", "message": {"id": "msg_1", "model": "m", "usage": {}}},
+            *[
+                event
+                for at, block in enumerate(ANTHROPIC_BLOCKS)
+                for event in (
+                    {
+                        "type": "content_block_start",
+                        "index": at,
+                        "content_block": {**block, "input": {}},
+                    },
+                    {
+                        "type": "content_block_delta",
+                        "index": at,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": json.dumps(block["input"]),
+                        },
+                    },
+                    {"type": "content_block_stop", "index": at},
+                )
+            ],
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
+            {"type": "message_stop"},
+        ]
+    )
+    calls = _received("anthropic", "streamed", None, frames)
+    _check("anthropic", calls, f"anthropic_{ULID}", 2)
