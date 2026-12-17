@@ -821,6 +821,17 @@ def _try_send(recorder: Recorder, output: Any, mode: str) -> tuple[Exception | N
     return None, len(recorder.requests)
 
 
+#: particle-academy/prism's refusal, byte for byte, for a cycle, a depth and an expansion alike.
+_REFUSAL = (
+    "Prism: tool output nests deeper than 480 levels, or refers to itself, so it cannot be sent."
+)
+
+
+def _assert_refused(error: Exception | None) -> None:
+    assert isinstance(error, PrismError), error
+    assert (error.code, str(error)) == ("invalid_tool_output", _REFUSAL)
+
+
 def _self_dict() -> Any:
     value: dict[str, Any] = {"a": 1}
     value["self"] = value
@@ -868,7 +879,7 @@ def test_tool_output_that_refers_to_itself_is_refused_and_nothing_is_sent(
 ) -> None:
     error, sent = _try_send(recorder, _CYCLES[shape](), mode)
 
-    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    _assert_refused(error)
     assert sent == 0
 
 
@@ -884,7 +895,7 @@ def test_480_nested_levels_are_sent_as_php_sends_them(recorder: Recorder, mode: 
 def test_481_nested_levels_are_refused_as_php_refuses_them(recorder: Recorder, mode: str) -> None:
     error, sent = _try_send(recorder, _nested(481), mode)
 
-    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    _assert_refused(error)
     assert sent == 0
 
 
@@ -906,7 +917,7 @@ def test_a_value_referencing_the_next_level_twice_30_deep_is_refused_at_once(
     finally:
         tracemalloc.stop()
 
-    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    _assert_refused(error)
     assert sent == 0
     assert time.monotonic() - started < 5
     assert peak < 64 * 1024 * 1024
@@ -986,7 +997,13 @@ _ESCAPED_RANGES: dict[str, list[int]] = {
     "bidi isolates": list(range(0x2066, 0x206A)),
     "byte order mark": [0xFEFF],
 }
-_SHORT_ESCAPES = {0x08, 0x09, 0x0A, 0x0C, 0x0D}
+# The one form each is written in. The five JSON short forms are what PHP's
+# json_encode writes today; the regenerated shared fixture decides them.
+_SHORT_ESCAPES = {0x08: "\\b", 0x09: "\\t", 0x0A: "\\n", 0x0C: "\\f", 0x0D: "\\r"}
+
+
+def _escaped_as(codepoint: int) -> str:
+    return _SHORT_ESCAPES.get(codepoint, f"\\u{codepoint:04x}")
 
 
 @pytest.mark.parametrize("name", list(_ESCAPED_RANGES), ids=list(_ESCAPED_RANGES))
@@ -1008,8 +1025,7 @@ def test_the_line_escapes_the_set_in_the_id_on_the_wire_path(
         lines = _stripped_lines(caplog)
         assert len(lines) == 1, hex(codepoint)
         assert chr(codepoint) not in lines[0], hex(codepoint)
-        if codepoint not in _SHORT_ESCAPES:
-            assert f'"call\\u{codepoint:04x}x"' in lines[0], hex(codepoint)
+        assert f'"call{_escaped_as(codepoint)}x"' in lines[0], hex(codepoint)
 
 
 @pytest.mark.parametrize("name", list(_ESCAPED_RANGES), ids=list(_ESCAPED_RANGES))
@@ -1019,5 +1035,7 @@ def test_the_line_escapes_the_set_in_the_type(name: str) -> None:
     for codepoint in _ESCAPED_RANGES[name]:
         line = tool_output_line(1, f"t{chr(codepoint)}", "id")
         assert chr(codepoint) not in line, hex(codepoint)
-        if codepoint not in _SHORT_ESCAPES:
-            assert f'"t\\u{codepoint:04x}"' in line, hex(codepoint)
+        assert line == (
+            f'Prism: dropped 1 tool_output cache breakpoint(s) from "t{_escaped_as(codepoint)}" "id" '
+            "(tool output is data and never places a breakpoint)."
+        ), hex(codepoint)
