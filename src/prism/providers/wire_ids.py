@@ -274,7 +274,7 @@ def _assistant(
         call = _Call(pairs_as=tool_call.id if _is_id(tool_call.id) else None)
         call.wire_id = used.claim(tool_call.id) if _is_id(tool_call.id) else None
         if form is WireForm.RESPONSES:
-            call.call_id = tool_call.result_id
+            call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
             call.wire_call_id = _claim_call_id(used, call.call_id, tool_call.id, call.wire_id)
         calls.append(call)
         wire_id = tool_call.id if call.wire_id is None else call.wire_id
@@ -288,6 +288,18 @@ def _assistant(
     if any(new is not old for new, old in zip(renamed, message.tool_calls, strict=True)):
         view.messages[index] = replace(message, tool_calls=renamed)
     return calls
+
+
+def _sendable_call_id(call_id: Any, item_id: Any) -> str:
+    """A Responses call id to send: the call's result id, else its own id; never null.
+
+    :raises PrismError: ``invalid_tool_call_id`` when it has neither.
+    """
+    if _is_id(call_id):
+        return call_id
+    if _is_id(item_id):
+        return item_id
+    raise PrismError.invalid_tool_call_id()
 
 
 def _claim_call_id(used: _Used, call_id: Any, item_id: Any, wire_id: str | None) -> Any:
@@ -315,14 +327,15 @@ def _stored_calls(
         for position, item in enumerate(stored):
             if item.get("type") != "function_call":
                 continue
-            item_id, call_id = item.get("id"), item.get("call_id")
+            item_id = item.get("id")
+            call_id = _sendable_call_id(item.get("call_id"), item_id)
             call = _Call(pairs_as=item_id if _is_id(item_id) else None, call_id=call_id)
             call.wire_id = used.claim(item_id) if _is_id(item_id) else None
             call.wire_call_id = _claim_call_id(used, call_id, item_id, call.wire_id)
             fields: dict[str, str] = {}
             if call.wire_id is not None and call.wire_id != item_id:
                 fields["id"] = call.wire_id
-            if _is_id(call.wire_call_id) and call.wire_call_id != call_id:
+            if call.wire_call_id != item.get("call_id"):
                 fields["call_id"] = call.wire_call_id
             if fields:
                 renames[position] = fields
@@ -408,9 +421,12 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call])
 
     # A result naming no call of the message: sent under its own id, which
     # joins USED; an id already used is a late result, and refused.
-    emitted: Any = named
-    if form is WireForm.RESPONSES and _is_id(result.tool_call_result_id):
-        emitted = result.tool_call_result_id
-    if _is_id(emitted):
-        used.take(emitted)
+    if form is WireForm.RESPONSES:
+        # Sent under its result id, else its own id; never null.
+        emitted = used.take(_sendable_call_id(result.tool_call_result_id, named))
+        if emitted == result.tool_call_result_id:
+            return result
+        return replace(result, tool_call_result_id=emitted)
+    if _is_id(named):
+        used.take(named)
     return result
