@@ -45,7 +45,7 @@ class Request:
         # messages are set (built, replaced, added to), each tool result's
         # cache marks are taken out, so every provider reads them without,
         # including one added later. What went is kept for the report.
-        if name == "messages":
+        if name == "messages" and isinstance(value, (list, tuple)):
             stripped, dropped = without_tool_output_marks(value)
             object.__setattr__(self, "_dropped_cache_marks", dropped)
             if dropped:
