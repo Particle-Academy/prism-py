@@ -32,7 +32,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "4ecc5fcf3601390ee861aa8867a52908121af8c93a48ae0256ca4645ce38699c"
+VECTORS_SHA256 = "d6e85c60d2a22d969fabb6fb5bb8283852d4f5bc07d0f722efb498e4aaa89273"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -861,3 +861,136 @@ def test_every_built_responses_turn_is_sent_as_pinned(
     body = _send(recorder, ROUTE["openai-responses"], _built_turns(vector["messages"]))
 
     assert body["input"] == vector["expected"]["items"]
+
+
+# ---------------------------------------------------------------------------
+# the vectors' core section: bodies core builds, stored content replayed
+# ---------------------------------------------------------------------------
+
+CORE = VECTORS["core"]["vectors"]
+
+
+def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
+    """A core vector's messages as core messages.
+
+    A result's arguments are those it records, none when absent; a result
+    records no tool name.
+    """
+    built: list[Message] = []
+    for message in vector_messages:
+        if message["role"] == "user":
+            built.append(UserMessage(message["content"]))
+        elif message["role"] == "assistant":
+            stored = {
+                key: json.loads(json.dumps(message[key]))
+                for key in ("content_blocks", "output_items")
+                if key in message
+            }
+            calls = [
+                ToolCall(
+                    call["id"],
+                    call["name"],
+                    dict(call["arguments"]),
+                    result_id=call.get("call_id"),
+                    reasoning_id=call.get("reasoning_id"),
+                    reasoning_summary=[] if call.get("reasoning_id") else None,
+                )
+                for call in message.get("tool_calls", [])
+            ]
+            built.append(AssistantMessage("", tool_calls=calls, additional_content=stored))
+        else:
+            built.append(
+                ToolResultMessage(
+                    [
+                        ToolResult(
+                            result["id"],
+                            "",
+                            dict(result.get("arguments", {})),
+                            result["content"],
+                            tool_call_result_id=result.get("call_id"),
+                        )
+                        for result in message["results"]
+                    ]
+                )
+            )
+    return built
+
+
+@pytest.mark.parametrize("vector", CORE, ids=[vector["id"] for vector in CORE])
+def test_every_core_vector_is_sent_or_refused_as_pinned(
+    recorder: Recorder, vector: dict[str, Any]
+) -> None:
+    route = ROUTE[vector["provider"]]
+    messages = _core_messages(vector["messages"])
+    expected = vector["expected"]
+
+    if "refused" in expected:
+        assert _refused(recorder, route, messages).code == expected["refused"]
+        return
+
+    body = _send(recorder, route, messages)
+    if "items" in expected:
+        assert body["input"] == expected["items"]
+    else:
+        assert body["messages"] == expected["messages"]
+
+
+def _empty_id_cases() -> list[tuple[str, str, list[Message]]]:
+    """(name, route, messages): an empty id on a call alone, a result alone, or stored content."""
+    cases: list[tuple[str, str, list[Message]]] = []
+    for route in ("anthropic", "openai-chat", "mistral"):
+        cases.append(
+            (
+                f"call-{route}",
+                route,
+                [UserMessage("go"), AssistantMessage("", tool_calls=[ToolCall("", "probe", {})])],
+            )
+        )
+        cases.append(
+            (
+                f"result-{route}",
+                route,
+                [UserMessage("go"), ToolResultMessage([ToolResult("", "probe", {}, "ok")])],
+            )
+        )
+    cases.append(
+        (
+            "result-openai-responses",
+            "openai-responses",
+            [
+                UserMessage("go"),
+                ToolResultMessage([ToolResult("", "probe", {}, "ok", tool_call_result_id="")]),
+            ],
+        )
+    )
+    for kind, block in (
+        ("stored-call", {"type": "tool_use", "id": "", "name": "probe", "input": {}}),
+        ("stored-result", {"type": "tool_result", "tool_use_id": "", "content": "ok"}),
+        (
+            "stored-server-call",
+            {"type": "server_tool_use", "id": "", "name": "web_search", "input": {}},
+        ),
+    ):
+        cases.append(
+            (
+                f"{kind}-anthropic",
+                "anthropic",
+                [
+                    UserMessage("go"),
+                    AssistantMessage("", additional_content={"content_blocks": [block]}),
+                    UserMessage("again"),
+                ],
+            )
+        )
+    return cases
+
+
+@pytest.mark.parametrize(
+    ("route_name", "messages"),
+    [(route, messages) for _name, route, messages in _empty_id_cases()],
+    ids=[name for name, _route, _messages in _empty_id_cases()],
+)
+def test_an_empty_id_is_no_id_and_is_refused_before_send(
+    recorder: Recorder, route_name: str, messages: list[Message]
+) -> None:
+    assert _refused(recorder, ROUTE[route_name], messages).code == "invalid_tool_call_id"
