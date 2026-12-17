@@ -19,7 +19,11 @@ from prism.providers.anthropic.cache import (
     with_cache_control,
 )
 from prism.providers.anthropic.replay import replay_content_blocks
-from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
+from prism.providers.message_guards import (
+    refuse_invalid_tool_call_ids,
+    refuse_non_system_prompts,
+    refuse_reserved_attributes,
+)
 from prism.tool import Tool
 from prism.value_objects import ToolCall
 from prism.value_objects.media_file import Document, Image
@@ -220,7 +224,7 @@ def map_messages(
     derived: tuple[int, int, Message] | None = None
     volatile_seen = False
 
-    for message in replayable_messages(messages):
+    for message in replayable_messages(refuse_invalid_tool_call_ids(messages)):
         explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
         # Tagged as placed through the cache API, so a tool-result block's own
         # mark is told apart from one inside tool output.

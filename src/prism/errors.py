@@ -59,6 +59,9 @@ class ErrorCode(str, Enum):
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
     #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).
     INVALID_PROMPT_CACHE_OPTION = "invalid_prompt_cache_option"
+    #: A tool call or tool result id that is no Unicode text (a lone surrogate),
+    #: refused before anything is sent, as prism-ts refuses it (G-391.2).
+    INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
     #: Tool output that refers to itself, nests past 480 levels, would be more
     #: than 1,000,000 JSON values, or holds inf or nan (G-391.2).
     INVALID_TOOL_OUTPUT = "invalid_tool_output"
@@ -185,6 +188,15 @@ class PrismError(Exception):
             ErrorCode.INVALID_TOOL_OUTPUT,
             f"Prism: tool output nests deeper than {max_depth} levels, or refers to itself,"
             " so it cannot be sent.",
+        )
+
+    @classmethod
+    def invalid_tool_call_id(cls) -> PrismError:
+        """prism-ts's refusal (PrismError.invalidToolCallId()), word for word."""
+        return cls(
+            ErrorCode.INVALID_TOOL_CALL_ID,
+            "A tool call or tool result in this request has an id that is not a string,"
+            " or is empty where an id is required, so it could not be paired.",
         )
 
     @classmethod

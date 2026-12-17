@@ -15,7 +15,11 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
+from prism.providers.message_guards import (
+    refuse_invalid_tool_call_ids,
+    refuse_non_system_prompts,
+    refuse_reserved_attributes,
+)
 from prism.providers.support import data_uri
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
@@ -70,7 +74,7 @@ def map_messages(
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *replayable_messages(messages)]:
+    for message in [*system_prompts, *replayable_messages(refuse_invalid_tool_call_ids(messages))]:
         mapped.extend(_map_message(message))
 
     return mapped
