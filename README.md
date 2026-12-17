@@ -79,6 +79,27 @@ required (and nullable if needed), or turn strict off. Anthropic retains declare
 optional fields. Nested schemas remain exactly as declared: callers must make
 those schemas valid for their provider. Mistral's mapping is unchanged.
 
+Provider tools (`with_provider_tools([ProviderTool(type, name, options)])`) are
+sent first in `tools` on OpenAI Responses (`{type, ...options}`) and Anthropic
+(`{type, name, ...options}`, so `web_fetch_20250910` and `web_fetch_20260209`
+pass through as declared). On Anthropic an option named `type` or `name`, in any
+A-Z case, is refused with `provider_tool_reserved_option`. Mistral and OpenAI
+Chat Completions have no provider-tools mapping: a request declaring one is
+refused with `provider_tools_unsupported` before anything is sent, never sent
+without it.
+
+Every tool call in a request reaches the provider under an id of its own, on
+every provider. The first use of an id is sent as stored; a later call
+reusing an id already sent is sent as `<id>_<n>` (or `<prefix>_<16 hex>` past
+64 characters or outside `[A-Za-z0-9_-]`; on Mistral, nine letters and digits),
+and its result under the same id. On Responses the item id and the call id are
+each renamed so, and a call with no result id is sent under its own id, never
+`null`. A result pairs with the latest assistant message carrying calls; results
+sharing an id answer its calls there in order. When they cannot be paired one to
+one, the request is refused with `duplicate_tool_call_id` before anything is
+sent. The stored messages never change, and a request sent again inside a longer
+one is sent again unchanged.
+
 Structured responses retain `structured`, `steps`, `raw`, and the tool carrier
 tuples when serialized with `to_dict()`. Each `StructuredStep`, exported from
 `prism.structured`, retains its completed `messages` and per-step parsed value.
