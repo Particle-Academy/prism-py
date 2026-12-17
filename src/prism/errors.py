@@ -65,6 +65,10 @@ class ErrorCode(str, Enum):
     #: A tool call or tool result id that is no Unicode text (a lone surrogate),
     #: refused before anything is sent, as prism-ts refuses it.
     INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
+    #: Tool results a request could not pair with its tool calls one to one,
+    #: or a result sent under an id the request already used, refused before
+    #: anything is sent, as prism-ts refuses it.
+    DUPLICATE_TOOL_CALL_ID = "duplicate_tool_call_id"
     #: Tool output that refers to itself, nests past 480 levels, would be more
     #: than 1,000,000 JSON values, or holds inf or nan.
     INVALID_TOOL_OUTPUT = "invalid_tool_output"
@@ -202,6 +206,15 @@ class PrismError(Exception):
             " what was checked (a key differing from another only in case or form, a type"
             " that is not one plain lower-case name, or a block or item that does not belong"
             " where it is), so it was not sent.",
+        )
+
+    @classmethod
+    def duplicate_tool_call_id(cls) -> PrismError:
+        """prism-ts's refusal (PrismError.duplicateToolCallId()), word for word. Names no ids."""
+        return cls(
+            ErrorCode.DUPLICATE_TOOL_CALL_ID,
+            "Two tool calls or two tool results in this request would be sent with the same id,"
+            " so they could not be told apart.",
         )
 
     @classmethod

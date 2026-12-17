@@ -37,6 +37,7 @@ from prism.providers.message_guards import (
 from prism.providers.openai.response import validate_response_body
 from prism.providers.prompt_cache import openai_prompt_cache
 from prism.providers.support import data_uri
+from prism.providers.wire_ids import WireForm, unique_wire_ids
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 from prism.text.response import Response
@@ -176,7 +177,7 @@ def map_chat_messages(
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *replayable_messages(refuse_invalid_tool_call_ids(messages))]:
+    for message in [*system_prompts, *_conversation(messages)]:
         if isinstance(message, SystemMessage):
             mapped.append({"role": "system", "content": message.content})
         elif isinstance(message, UserMessage):
@@ -418,3 +419,9 @@ def _string(value: Any) -> str:
 
 def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _conversation(messages: Sequence[Message]) -> list[Message]:
+    """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
+    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.CHAT)
+    return replayable_messages(view.messages)

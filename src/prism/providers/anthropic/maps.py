@@ -31,6 +31,7 @@ from prism.providers.message_guards import (
     refuse_reserved_attributes,
     refuse_role_keys,
 )
+from prism.providers.wire_ids import StoredIds, WireForm, apply_stored_ids, unique_wire_ids
 from prism.tool import Tool
 from prism.value_objects import ToolCall
 from prism.value_objects.media_file import Document, Image
@@ -235,7 +236,9 @@ def map_messages(
     derived: tuple[int, int, Message] | None = None
     volatile_seen = False
 
-    for message in replayable_messages(refuse_invalid_tool_call_ids(messages)):
+    # Every call and result under an id of its own (see prism.providers.wire_ids).
+    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.ANTHROPIC)
+    for index, message in enumerate(replayable_messages(view.messages)):
         explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
         # Tagged as placed through the cache API, so a tool-result block's own
         # mark is told apart from one inside tool output.
@@ -271,7 +274,7 @@ def map_messages(
                 }
             )
         elif isinstance(message, AssistantMessage):
-            _append_assistant(message, items, mark, dropped)
+            _append_assistant(message, items, mark, dropped, view.stored.get(index))
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items, mark)
         else:
@@ -455,6 +458,7 @@ def _append_assistant(
     items: list[dict[str, Any]],
     mark: Mapping[str, Any] | None = None,
     dropped: list[StrippedToolOutputMark] | None = None,
+    wire_ids: StoredIds | None = None,
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
@@ -466,6 +470,8 @@ def _append_assistant(
         refuse_role_keys(content_blocks)
         content_blocks = _without_own_marks(content_blocks)
         _replayed_tool_output_without_marks(content_blocks, message, dropped)
+        # Renamed after the marks are reported, which name the stored ids.
+        apply_stored_ids(content_blocks, wire_ids)
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return

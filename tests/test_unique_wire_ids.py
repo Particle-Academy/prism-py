@@ -140,15 +140,9 @@ def _messages(vector_messages: list[dict[str, Any]], *, responses: bool) -> list
     """A vector's abstract messages as core messages, after one user turn.
 
     A Responses call with no ``call_id`` is given its id as its call id (a call
-    whose result id equals its id keeps the two equal). On Responses, a
-    vector's result names a call with a ``call_id`` by that call id.
+    whose result id equals its id keeps the two equal), and on Responses a
+    result names its call by that call id.
     """
-    named_by_call_id = {
-        call["call_id"]
-        for message in vector_messages
-        for call in message.get("tool_calls", [])
-        if "call_id" in call
-    }
     messages: list[Message] = [UserMessage("q")]
     for message in vector_messages:
         if message["role"] == "assistant":
@@ -168,18 +162,16 @@ def _messages(vector_messages: list[dict[str, Any]], *, responses: bool) -> list
             )
             messages.append(AssistantMessage("", tool_calls=calls, additional_content=extra))
         else:
-            results = []
-            for result in message["results"]:
-                by_call_id = responses and result["id"] in named_by_call_id
-                results.append(
-                    ToolResult(
-                        result["id"],
-                        "weather",
-                        {},
-                        result["content"],
-                        tool_call_result_id=result["id"] if by_call_id else None,
-                    )
+            results = [
+                ToolResult(
+                    result["id"],
+                    "weather",
+                    {},
+                    result["content"],
+                    tool_call_result_id=result["id"] if responses else None,
                 )
+                for result in message["results"]
+            ]
             messages.append(ToolResultMessage(results))
     return messages
 
@@ -343,22 +335,29 @@ def test_the_pinned_mistral_bump_vector(recorder: Recorder) -> None:
     assert _ids(_sent(body, "mistral"), "call") == want
 
 
-def _turns(ids: list[list[str]]) -> list[Message]:
-    """One assistant message per list of call ids, each answered in order."""
+def _turns(ids: list[list[str]], *, responses: bool = False) -> list[Message]:
+    """One assistant message per list of call ids, each answered in order.
+
+    On Responses each call's call id is its id, and its result names it so.
+    """
+    rid = (lambda each: each) if responses else (lambda each: None)
     messages: list[Message] = [UserMessage("q")]
     for turn, calls in enumerate(ids):
         messages.append(
             AssistantMessage(
                 "",
                 tool_calls=[
-                    ToolCall(each, "weather", {"turn": turn, "at": at})
+                    ToolCall(each, "weather", {"turn": turn, "at": at}, result_id=rid(each))
                     for at, each in enumerate(calls)
                 ],
             )
         )
         messages.append(
             ToolResultMessage(
-                [ToolResult(each, "weather", {}, f"r{turn}.{at}") for at, each in enumerate(calls)]
+                [
+                    ToolResult(each, "weather", {}, f"r{turn}.{at}", tool_call_result_id=rid(each))
+                    for at, each in enumerate(calls)
+                ]
             )
         )
     return messages
@@ -405,7 +404,9 @@ def test_two_long_ids_sharing_a_prefix_reach_mistral_as_distinct_ids(recorder: R
 def test_every_call_id_zero_reaches_the_provider_under_its_own_id(
     recorder: Recorder, route: Any
 ) -> None:
-    sent = _sent(_send(recorder, route, _turns([["0", "0"], ["0"], ["0", "0"]])), route[0])
+    responses = route[0] == "openai-responses"
+    messages = _turns([["0", "0"], ["0"], ["0", "0"]], responses=responses)
+    sent = _sent(_send(recorder, route, messages), route[0])
     calls = _ids(sent, "call")
 
     assert calls == ["0", "0_1", "0_2", "0_3", "0_4"]
@@ -422,7 +423,9 @@ def test_every_call_id_zero_reaches_the_provider_under_its_own_id(
 
 @pytest.mark.parametrize("route", GENERIC, ids=[route[0] for route in GENERIC])
 def test_call_0_on_every_turn_is_renamed_per_turn(recorder: Recorder, route: Any) -> None:
-    sent = _sent(_send(recorder, route, _turns([["call_0"], ["call_0"], ["call_0"]])), route[0])
+    responses = route[0] == "openai-responses"
+    messages = _turns([["call_0"], ["call_0"], ["call_0"]], responses=responses)
+    sent = _sent(_send(recorder, route, messages), route[0])
 
     assert _ids(sent, "call") == ["call_0", "call_0_1", "call_0_2"]
     assert _ids(sent, "result") == ["call_0", "call_0_1", "call_0_2"]
@@ -538,7 +541,9 @@ def _section(body: dict[str, Any], route_name: str) -> list[Any]:
 def test_request_k_is_sent_again_unchanged_inside_request_k_plus_1(
     recorder: Recorder, route: Any
 ) -> None:
-    history = _turns([["0", "0"], ["0"], ["c1", "0"], ["c1"]])
+    history = _turns(
+        [["0", "0"], ["0"], ["c1", "0"], ["c1"]], responses=route[0] == "openai-responses"
+    )
     previous: list[Any] | None = None
     for end in range(3, len(history) + 1, 2):
         section = _section(_send(recorder, route, history[:end]), route[0])

@@ -17,6 +17,7 @@ from prism.providers.message_guards import (
 )
 from prism.providers.openai.replay import replayable_items
 from prism.providers.support import data_uri
+from prism.providers.wire_ids import StoredIds, WireForm, apply_stored_ids, unique_wire_ids
 from prism.tool import Tool
 from prism.value_objects import (
     AssistantMessage,
@@ -60,12 +61,18 @@ def map_messages(
     """
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
+    # Every call and result under an id of its own (see prism.providers.wire_ids).
+    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.RESPONSES)
+    conversation = replayable_messages(view.messages)
+    stored_ids = [None] * len(system_prompts) + [
+        view.stored.get(index) for index in range(len(conversation))
+    ]
 
-    for message in [*system_prompts, *replayable_messages(refuse_invalid_tool_call_ids(messages))]:
+    for message, wire_ids in zip([*system_prompts, *conversation], stored_ids, strict=True):
         if isinstance(message, UserMessage):
             mapped.append(_map_user_message(message))
         elif isinstance(message, AssistantMessage):
-            mapped.extend(_map_assistant_message(message))
+            mapped.extend(_map_assistant_message(message, wire_ids))
         elif isinstance(message, ToolResultMessage):
             mapped.extend(_map_tool_result_message(message))
         elif isinstance(message, SystemMessage):
@@ -150,12 +157,15 @@ def _map_document(document: Document) -> dict[str, Any]:
     }
 
 
-def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
+def _map_assistant_message(
+    message: AssistantMessage, wire_ids: StoredIds | None = None
+) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
         stored = replayable_items(replay)
         # Checked on what is replayed, as prism-ts checks it.
         refuse_ambiguous_stored_content(stored)
+        apply_stored_ids(stored, wire_ids)
         # The same replay every other path sends for unusable arguments.
         return [
             {

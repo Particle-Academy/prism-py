@@ -21,6 +21,7 @@ from prism.providers.message_guards import (
     refuse_reserved_attributes,
 )
 from prism.providers.support import data_uri
+from prism.providers.wire_ids import WireForm, unique_wire_ids
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
 from prism.value_objects.messages import (
@@ -74,7 +75,7 @@ def map_messages(
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *replayable_messages(refuse_invalid_tool_call_ids(messages))]:
+    for message in [*system_prompts, *_conversation(messages)]:
         mapped.extend(_map_message(message))
 
     return mapped
@@ -249,3 +250,9 @@ def map_tool_choice(choice: str | ToolChoice | None) -> str | dict[str, Any] | N
         return "none"
 
     return {"type": "function", "function": {"name": str(choice)}}
+
+
+def _conversation(messages: Sequence[Message]) -> list[Message]:
+    """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
+    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.MISTRAL)
+    return replayable_messages(view.messages)
