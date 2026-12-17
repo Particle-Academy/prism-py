@@ -216,12 +216,57 @@ def apply_stored_ids(items: list[dict[str, Any]], ids: StoredIds | None) -> None
         items[index] = {**renamed, **{key: fields[key] for key in fields if key not in renamed}}
 
 
-def _answering_message(latest: list[_Call] | None) -> list[_Call]:
+class _Answering:
+    """Calls results may answer, indexed by the ids results name them by.
+
+    Each lookup and each answer costs the same however many calls share an id,
+    so a request's pairing grows with its size, not its square.
+    """
+
+    def __init__(self, calls: Sequence[_Call] = ()) -> None:
+        #: The calls in order; extended in place as a Responses run grows.
+        self.calls: list[_Call] = []
+        self._by_id: dict[str, list[_Call]] = {}
+        self._by_call_id: dict[str, list[_Call]] = {}
+        # Per list, where its first call with no result may be: calls before
+        # it are all answered, and an answer is never undone.
+        self._from: dict[int, int] = {}
+        self.extend(calls)
+
+    def extend(self, calls: Sequence[_Call]) -> None:
+        for call in calls:
+            self.calls.append(call)
+            if _is_id(call.pairs_as):
+                self._by_id.setdefault(call.pairs_as, []).append(call)
+            if _is_id(call.call_id):
+                self._by_call_id.setdefault(call.call_id, []).append(call)
+
+    def by_id(self, value: Any) -> list[_Call]:
+        """The calls with this id, in order."""
+        return self._by_id.get(value, []) if _is_id(value) else []
+
+    def by_call_id(self, value: Any) -> list[_Call]:
+        """The Responses calls with this call id, in order."""
+        return self._by_call_id.get(value, []) if _is_id(value) else []
+
+    def next_unanswered(self, same: list[_Call]) -> _Call:
+        """The first call of ``same`` with no result yet, now answered; none left is ambiguous."""
+        at = self._from.get(id(same), 0)
+        while at < len(same) and same[at].answered:
+            at += 1
+        if at == len(same):
+            raise PrismError.duplicate_tool_call_id()
+        same[at].answered = 1
+        self._from[id(same)] = at + 1
+        return same[at]
+
+
+def _answering_message(latest: _Answering | None) -> _Answering:
     """The calls a result may answer: those of the latest assistant message carrying calls.
 
     The one place the pairing rule lives.
     """
-    return latest or []
+    return latest if latest is not None else _Answering()
 
 
 def _continues_a_run(form: WireForm) -> bool:
@@ -236,15 +281,6 @@ def _continues_a_run(form: WireForm) -> bool:
 def _group_key(call: _Call) -> str | None:
     """The id results name a call by: a Responses call's call id, else its id."""
     return call.call_id if _is_id(call.call_id) else call.pairs_as
-
-
-def _next_unanswered(same: list[_Call]) -> _Call:
-    """The first call of ``same`` with no result yet, now answered; none left is ambiguous."""
-    for call in same:
-        if call.answered == 0:
-            call.answered = 1
-            return call
-    raise PrismError.duplicate_tool_call_id()
 
 
 def _refuse_ambiguous(same: list[_Call]) -> None:
@@ -263,7 +299,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
     """
     used = _Used(_CANDIDATES[form])
     view = WireView(messages=list(messages))
-    latest: list[_Call] | None = None
+    latest: _Answering | None = None
     carried: list[list[_Call]] = []
     in_run = False
 
@@ -273,8 +309,8 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
             if calls and in_run and latest is not None:
                 latest.extend(calls)
             elif calls:
-                latest = calls
-                carried.append(calls)
+                latest = _Answering(calls)
+                carried.append(latest.calls)
             in_run = in_run or (bool(calls) and _continues_a_run(form))
         elif isinstance(message, ToolResultMessage):
             view.messages[index] = _results(message, form, used, latest)
@@ -318,7 +354,7 @@ def _assistant(
     used: _Used,
     view: WireView,
     index: int,
-    latest: list[_Call] | None,
+    latest: _Answering | None,
 ) -> list[_Call]:
     stored = _stored_list(message, form)
     if stored is not None:
@@ -481,7 +517,7 @@ def _stored_calls(
     used: _Used,
     view: WireView,
     index: int,
-    latest: list[_Call] | None,
+    latest: _Answering | None,
 ) -> list[_Call]:
     """The ids of replayed stored content, renamed by the walk; the message is not rebuilt.
 
@@ -575,7 +611,7 @@ def _stored_blocks(
     message: AssistantMessage,
     stored: list[Mapping[str, Any]],
     used: _Used,
-    latest: list[_Call] | None,
+    latest: _Answering | None,
     renames: StoredIds,
 ) -> list[_Call]:
     """Anthropic: the turn's calls (tool_use, *_tool_use); then the results in it,
@@ -604,16 +640,16 @@ def _stored_blocks(
         if wire_id != block_id:
             renames[position] = {"id": wire_id}
 
-    answering = calls or _answering_message(latest)
+    answering = _Answering(calls) if calls else _answering_message(latest)
     for position, block in enumerate(stored):
         named = block.get("tool_use_id")
         kind = block.get("type")
         named = _stored_id(named) if _is_result_block(kind) else None
         if named is None:
             continue
-        same = [call for call in answering if call.pairs_as == named]
+        same = answering.by_id(named)
         if same:
-            wire: str = str(_next_unanswered(same).wire_id)
+            wire: str = str(answering.next_unanswered(same).wire_id)
         elif kind == "tool_result":
             wire = used.take(named)
         else:
@@ -627,37 +663,33 @@ def _stored_blocks(
 
 
 def _results(
-    message: ToolResultMessage, form: WireForm, used: _Used, latest: list[_Call] | None
+    message: ToolResultMessage, form: WireForm, used: _Used, latest: _Answering | None
 ) -> ToolResultMessage:
     renamed: list[ToolResult] = []
+    answering = _answering_message(latest)
     for result in message.tool_results:
-        renamed.append(_result(result, form, used, _answering_message(latest)))
+        renamed.append(_result(result, form, used, answering))
 
     if all(new is old for new, old in zip(renamed, message.tool_results, strict=True)):
         return message
     return replace(message, tool_results=renamed)
 
 
-def _result(result: ToolResult, form: WireForm, used: _Used, calls: list[_Call]) -> ToolResult:
+def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) -> ToolResult:
     named = result.tool_call_id
     by_call_id = form is WireForm.RESPONSES and _is_id(result.tool_call_result_id)
     # A Responses result names its call by call id when it has one.
     wanted = result.tool_call_result_id if by_call_id else named
-    if by_call_id and _is_id(named):
+    if by_call_id:
         # A result naming a call of the message must carry that call's call id.
-        owners = [call for call in calls if call.pairs_as == named]
+        owners = calls.by_id(named)
         if owners and not any(call.call_id == wanted for call in owners):
             raise PrismError.unresolved_tool_result()
-    same = [
-        call
-        for call in calls
-        if _group_key(call) is not None
-        and (call.call_id if by_call_id else call.pairs_as) == wanted
-    ]
+    same = calls.by_call_id(wanted) if by_call_id else calls.by_id(wanted)
 
     if same:
         # More results than calls for this id is refused here.
-        call = _next_unanswered(same)
+        call = calls.next_unanswered(same)
         if len(same) > 1 and _contradicts(result, call):
             # Same-id results pair in order; one stating another call is ambiguous.
             raise PrismError.duplicate_tool_call_id()

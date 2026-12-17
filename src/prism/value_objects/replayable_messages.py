@@ -60,16 +60,16 @@ def results_in_call_order(messages: Sequence[Message]) -> list[Message]:
     stored messages are not changed.
     """
     ordered = list(messages)
-    step: Sequence[ToolCall] = ()
+    step: _StepIndex | None = None
 
     for index, message in enumerate(ordered):
         if isinstance(message, AssistantMessage):
             if message.tool_calls:
-                step = message.tool_calls
+                step = _index(message.tool_calls)
             continue
         if not isinstance(message, ToolResultMessage) or len(message.tool_results) < 2:
             continue
-        places = _places(message.tool_results, step)
+        places = None if step is None else _places(message.tool_results, step)
         if places is None or places == sorted(places):
             continue
         in_order = sorted(zip(places, message.tool_results, strict=True), key=lambda pair: pair[0])
@@ -78,14 +78,26 @@ def results_in_call_order(messages: Sequence[Message]) -> list[Message]:
     return ordered
 
 
-def _places(results: Sequence[ToolResult], step: Sequence[ToolCall]) -> list[int] | None:
-    """Per result, the place in the step of the call it answers; None when one cannot be placed."""
+#: A step's calls by id, and by id and tool name: (by_id, by_id_and_name), or
+#: None when its call ids are all distinct (such a step is never reordered).
+_StepIndex = tuple[dict[str, list[int]], dict[tuple[str, str], list[int]]]
+
+
+def _index(step: Sequence[ToolCall]) -> _StepIndex | None:
+    """The places of a step's calls by id and by id and name, built once per step."""
     by_id: dict[str, list[int]] = {}
+    by_id_and_name: dict[tuple[str, str], list[int]] = {}
     for at, call in enumerate(step):
         by_id.setdefault(call.id, []).append(at)
+        by_id_and_name.setdefault((call.id, call.name), []).append(at)
     if all(len(places) == 1 for places in by_id.values()):
         return None
+    return by_id, by_id_and_name
 
+
+def _places(results: Sequence[ToolResult], step: _StepIndex) -> list[int] | None:
+    """Per result, the place in the step of the call it answers; None when one cannot be placed."""
+    by_id, by_id_and_name = step
     taken: set[int] = set()
     places: list[int] = []
     for result in results:
@@ -94,7 +106,7 @@ def _places(results: Sequence[ToolResult], step: Sequence[ToolCall]) -> list[int
             name = result.tool_name
             if not (isinstance(name, str) and name):
                 return None
-            same = [at for at in same if step[at].name == name]
+            same = by_id_and_name.get((result.tool_call_id, name), [])
             if len(same) != 1:
                 return None
         if same[0] in taken:
