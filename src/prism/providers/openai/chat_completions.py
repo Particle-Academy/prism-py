@@ -77,7 +77,7 @@ __all__ = [
 
 def build_chat_request_body(request: Request) -> dict[str, Any]:
     """``RequestPayloadMap::chatText``: every key through the not-null filter."""
-    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
+    refuse_provider_tools(request.provider_tools, "OpenAI Chat Completions")
     return where_not_null(
         {
             "model": request.model,
@@ -101,7 +101,7 @@ def build_chat_structured_body(request: StructuredRequest) -> dict[str, Any]:
     :func:`with_json_instruction`, which the caller applies first). Tools are not
     before anything is sent.
     """
-    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
+    refuse_provider_tools(request.provider_tools, "OpenAI Chat Completions")
     return {
         "model": request.model,
         "messages": map_chat_messages(request.messages, request.system_prompts),
@@ -124,7 +124,7 @@ def build_chat_stream_body(request: Request) -> dict[str, Any]:
     No ``stream_options``: the reference does not ask for usage, so a server
     that reports it unasked is read, and one that does not leaves usage unknown.
     """
-    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
+    refuse_provider_tools(request.provider_tools, "OpenAI Chat Completions")
     return {
         "stream": True,
         "model": request.model,

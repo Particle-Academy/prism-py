@@ -7,6 +7,7 @@ from typing import Any
 from prism._php import is_truthy, where_not_null
 from prism.providers.openai.maps import map_messages, map_tool_choice, map_tools
 from prism.providers.prompt_cache import openai_prompt_cache
+from prism.providers.provider_tools import provider_tool_options
 from prism.text.request import Request
 
 __all__ = ["build_request_body", "build_tools"]
@@ -23,7 +24,11 @@ def build_tools(request: Request) -> list[dict[str, Any]]:
     if not request.provider_tools:
         return tools
 
-    provider_tools = [{"type": tool.type, **tool.options} for tool in request.provider_tools]
+    # An option may not set the declared type (reserved_provider_tool_option).
+    provider_tools = [
+        {"type": tool.type, **provider_tool_options(tool, ("type",))}
+        for tool in request.provider_tools
+    ]
 
     return [*provider_tools, *tools]
 

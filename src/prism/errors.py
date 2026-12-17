@@ -73,7 +73,7 @@ class ErrorCode(str, Enum):
     #: mapping, refused before anything is sent rather than dropped.
     PROVIDER_TOOLS_UNSUPPORTED = "provider_tools_unsupported"
     #: A provider tool option that would set the tool's declared type or name.
-    PROVIDER_TOOL_RESERVED_OPTION = "provider_tool_reserved_option"
+    RESERVED_PROVIDER_TOOL_OPTION = "reserved_provider_tool_option"
     #: Tool output that refers to itself, nests past 480 levels, would be more
     #: than 1,000,000 JSON values, or holds inf or nan.
     INVALID_TOOL_OUTPUT = "invalid_tool_output"

@@ -16,7 +16,7 @@ from prism.providers.anthropic.maps import (
     map_tool_choice,
     map_tools,
 )
-from prism.providers.provider_tools import anthropic_provider_tools
+from prism.providers.provider_tools import provider_tool_options
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 
@@ -74,8 +74,7 @@ def build_request_body(
         # `tools: []` changes tool_choice defaults on some models and is
         # rejected outright by others.
         # Provider tools first, as the reference sends them.
-        "tools": [*anthropic_provider_tools(request.provider_tools), *map_tools(request.tools)]
-        or None,
+        "tools": [*_provider_tools(request), *map_tools(request.tools)] or None,
         "tool_choice": map_tool_choice(request.tool_choice),
         "thinking": _thinking(request, default_thinking_budget),
         "metadata": request.provider_option("metadata"),
@@ -119,6 +118,17 @@ def build_structured_body(
         "format": {"type": "json_schema", "schema": request.schema.to_dict()},
     }
     return body
+
+
+def _provider_tools(request: Request) -> list[dict[str, Any]]:
+    """``{type, name, ...options}``, as the reference sends them; an option may not set either.
+
+    :raises PrismError: ``reserved_provider_tool_option``
+    """
+    return [
+        {"type": tool.type, "name": tool.name, **provider_tool_options(tool, ("type", "name"))}
+        for tool in request.provider_tools
+    ]
 
 
 def _thinking(request: Request, default_thinking_budget: int) -> Any:

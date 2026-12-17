@@ -1,6 +1,7 @@
-"""Provider tools on the wire, or a refusal: a declared one is never dropped.
+"""Provider tools are sent as asked, or not at all.
 
 A MODULE, not a package: a directory here would be read as another provider.
+particle-academy/prism's ``ProviderTools`` support class, code and message alike.
 """
 
 from __future__ import annotations
@@ -8,60 +9,40 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from prism.cache_marks import quoted_for_message
 from prism.errors import ErrorCode, PrismError
 from prism.value_objects.provider_tool import ProviderTool
 
-__all__ = [
-    "PROVIDER_TOOL_RESERVED_OPTION",
-    "anthropic_provider_tools",
-    "refuse_provider_tools",
-]
-
-#: The code refusing an option that would set a provider tool's declared
-#: ``type`` or ``name``. One constant, so it can follow the reference's.
-PROVIDER_TOOL_RESERVED_OPTION = "provider_tool_reserved_option"
-
-#: The declared keys an option may not set, matched with A-Z lower-cased, as
-#: stored content keys are matched (message_guards): a decoder that reads keys
-#: without regard to case reads ``Type`` as ``type``.
-_DECLARED_KEYS = frozenset({"type", "name"})
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+__all__ = ["provider_tool_options", "refuse_provider_tools"]
 
 
 def refuse_provider_tools(provider_tools: Sequence[ProviderTool], provider: str) -> None:
-    """Refuse a request declaring provider tools on a map that has no mapping for them.
+    """Refuse a request carrying provider tools for a map with no mapping for them.
 
-    :raises PrismError: ``provider_tools_unsupported``; shows the first tool's
-        type, at most 128 characters, escaped.
+    Without them it would be a different request from the one asked for. The
+    message names the provider, never a tool.
+
+    :raises PrismError: ``provider_tools_unsupported``
     """
-    if not provider_tools:
-        return
-    raise PrismError(
-        ErrorCode.PROVIDER_TOOLS_UNSUPPORTED,
-        f"The provider tool {quoted_for_message(provider_tools[0].type)} cannot be sent to "
-        f"{provider}, which takes no provider tools, so nothing was sent.",
-    )
+    if provider_tools:
+        raise PrismError(
+            ErrorCode.PROVIDER_TOOLS_UNSUPPORTED,
+            f"{provider} has no mapping for provider tools, so the request was not sent.",
+        )
 
 
-def anthropic_provider_tools(provider_tools: Sequence[ProviderTool]) -> list[dict[str, Any]]:
-    """Anthropic's provider tools: ``{type, name, ...options}``, as the reference sends them.
+def provider_tool_options(tool: ProviderTool, reserved: Sequence[str]) -> dict[str, Any]:
+    """A provider tool's options, refused when one names a key the tool's own fields set.
 
-    An option naming ``type`` or ``name`` (in any A-Z case) would set a value
-    the tool declares, and is refused rather than sent or reordered.
+    Spread after them, it would replace the declared ``type`` or ``name``. Only
+    the keys themselves, as the reference checks them: keys are case-sensitive
+    on the wire, so ``Type`` sets nothing the tool declares.
 
-    :raises PrismError: ``provider_tool_reserved_option``
+    :raises PrismError: ``reserved_provider_tool_option``
     """
-    mapped: list[dict[str, Any]] = []
-    for tool in provider_tools:
-        if any(
-            isinstance(key, str) and key.translate(_ASCII_LOWER) in _DECLARED_KEYS
-            for key in tool.options
-        ):
+    for key in reserved:
+        if key in tool.options:
             raise PrismError(
-                PROVIDER_TOOL_RESERVED_OPTION,
-                f"The provider tool {quoted_for_message(tool.type)} has an option that would set "
-                "its declared type or name, so nothing was sent.",
+                ErrorCode.RESERVED_PROVIDER_TOOL_OPTION,
+                f"A provider tool option may not set `{key}`; set it on the provider tool itself.",
             )
-        mapped.append({"type": tool.type, "name": tool.name, **tool.options})
-    return mapped
+    return tool.options
