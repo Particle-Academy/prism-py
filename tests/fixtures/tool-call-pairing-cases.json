@@ -1,0 +1,2273 @@
+{
+ "cases": [
+  {
+   "name": "c1a_responses_reasoning_regroup_distinct_item_ids",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_z",
+       "name": "probe",
+       "args": {
+        "q": "z"
+       },
+       "result_id": "call_z",
+       "reasoning_id": "rs_2"
+      },
+      {
+       "id": "fc_p",
+       "name": "probe",
+       "args": {
+        "q": "p"
+       },
+       "result_id": "call_x",
+       "reasoning_id": "rs_1"
+      },
+      {
+       "id": "fc_q",
+       "name": "probe",
+       "args": {
+        "q": "q"
+       },
+       "result_id": "call_x",
+       "reasoning_id": "rs_2"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_z",
+       "result": "ok z",
+       "result_id": "call_z",
+       "args": {
+        "q": "z"
+       }
+      },
+      {
+       "id": "fc_p",
+       "result": "ok p",
+       "result_id": "call_x",
+       "args": {
+        "q": "p"
+       }
+      },
+      {
+       "id": "fc_q",
+       "result": "ok q",
+       "result_id": "call_x",
+       "args": {
+        "q": "q"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_2",
+      "summary": []
+     },
+     {
+      "id": "fc_z",
+      "call_id": "call_z",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"z\"}"
+     },
+     {
+      "id": "fc_q",
+      "call_id": "call_x_1",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"q\"}"
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": []
+     },
+     {
+      "id": "fc_p",
+      "call_id": "call_x",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"p\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_z",
+      "output": "ok z"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_x",
+      "output": "ok p"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_x_1",
+      "output": "ok q"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c1b_responses_reasoning_regroup_same_ids",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_z",
+       "name": "probe",
+       "args": {
+        "q": "z"
+       },
+       "result_id": "call_z",
+       "reasoning_id": "rs_2"
+      },
+      {
+       "id": "fc_x",
+       "name": "probe",
+       "args": {
+        "q": "p"
+       },
+       "result_id": "call_x",
+       "reasoning_id": "rs_1"
+      },
+      {
+       "id": "fc_x",
+       "name": "probe",
+       "args": {
+        "q": "q"
+       },
+       "result_id": "call_x",
+       "reasoning_id": "rs_2"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_z",
+       "result": "ok z",
+       "result_id": "call_z",
+       "args": {
+        "q": "z"
+       }
+      },
+      {
+       "id": "fc_x",
+       "result": "ok p",
+       "result_id": "call_x",
+       "args": {
+        "q": "p"
+       }
+      },
+      {
+       "id": "fc_x",
+       "result": "ok q",
+       "result_id": "call_x",
+       "args": {
+        "q": "q"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_2",
+      "summary": []
+     },
+     {
+      "id": "fc_z",
+      "call_id": "call_z",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"z\"}"
+     },
+     {
+      "id": "fc_x_1",
+      "call_id": "call_x_1",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"q\"}"
+     },
+     {
+      "type": "reasoning",
+      "id": "rs_1",
+      "summary": []
+     },
+     {
+      "id": "fc_x",
+      "call_id": "call_x",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"p\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_z",
+      "output": "ok z"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_x",
+      "output": "ok p"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_x_1",
+      "output": "ok q"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c1c_anthropic_stored_blocks_reverse_of_tool_calls",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "toolu_t",
+       "name": "probe",
+       "args": {
+        "q": "p"
+       }
+      },
+      {
+       "id": "toolu_t",
+       "name": "probe",
+       "args": {
+        "q": "q"
+       }
+      }
+     ],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "tool_use",
+        "id": "toolu_t",
+        "name": "probe",
+        "input": {
+         "q": "q"
+        }
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_t",
+        "name": "probe",
+        "input": {
+         "q": "p"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "toolu_t",
+       "result": "ok p",
+       "args": {
+        "q": "p"
+       }
+      },
+      {
+       "id": "toolu_t",
+       "result": "ok q",
+       "args": {
+        "q": "q"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_t_1",
+        "name": "probe",
+        "input": {
+         "q": "q"
+        }
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_t",
+        "name": "probe",
+        "input": {
+         "q": "p"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_t",
+        "content": "ok p"
+       },
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_t_1",
+        "content": "ok q"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "c2a_responses_stored_nocall_item_repeated",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "probe",
+        "arguments": "{\"q\":\"a\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_1",
+       "result": "ok a",
+       "result_id": "call_1",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "text": "again"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "probe",
+        "arguments": "{\"q\":\"b\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_1",
+       "result": "ok b",
+       "result_id": "call_1",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "fc_1",
+      "call_id": "call_1",
+      "name": "probe",
+      "arguments": "{\"q\":\"a\"}",
+      "status": "completed"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_1",
+      "output": "ok a"
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "again"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "fc_1_1",
+      "call_id": "call_1_1",
+      "name": "probe",
+      "arguments": "{\"q\":\"b\"}",
+      "status": "completed"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_1_1",
+      "output": "ok b"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c2b_anthropic_stored_nocall_block_repeated",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "probe",
+        "input": {
+         "q": "a"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "toolu_1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "text": "again"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "probe",
+        "input": {
+         "q": "b"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "toolu_1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "probe",
+        "input": {
+         "q": "a"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_1",
+        "content": "ok a"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "again"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_1_1",
+        "name": "probe",
+        "input": {
+         "q": "b"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_1_1",
+        "content": "ok b"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "c3a_anthropic_server_tool_repeated",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {
+         "query": "a"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found a"
+       }
+      ]
+     }
+    },
+    {
+     "role": "user",
+     "text": "again"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {
+         "query": "b"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found b"
+       }
+      ]
+     }
+    },
+    {
+     "role": "user",
+     "text": "thanks"
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {
+         "query": "a"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found a"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "again"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1_1",
+        "name": "web_search",
+        "input": {
+         "query": "b"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found b"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "thanks"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "c3b_anthropic_server_tool_reuses_client_call_id",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "srvtoolu_1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "srvtoolu_1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {
+         "query": "b"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found b"
+       }
+      ]
+     }
+    },
+    {
+     "role": "user",
+     "text": "thanks"
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "srvtoolu_1",
+        "name": "probe",
+        "input": {
+         "q": "a"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": "ok a"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1_1",
+        "name": "web_search",
+        "input": {
+         "query": "b"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1_1",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "found b"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "thanks"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "c4a_responses_stored_item_id_vs_appended_call_id_appended_first",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_a",
+       "name": "other",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "x"
+      },
+      {
+       "id": "fc_0",
+       "name": "probe",
+       "args": {
+        "q": "0"
+       },
+       "result_id": "call_0"
+      }
+     ],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "x",
+        "call_id": "call_0",
+        "name": "probe",
+        "arguments": "{\"q\":\"0\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_a",
+       "result": "ok a",
+       "result_id": "x",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "fc_0",
+       "result": "ok 0",
+       "result_id": "call_0",
+       "args": {
+        "q": "0"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "x",
+      "call_id": "call_0",
+      "name": "probe",
+      "arguments": "{\"q\":\"0\"}",
+      "status": "completed"
+     },
+     {
+      "id": "fc_a",
+      "call_id": "x_1",
+      "type": "function_call",
+      "name": "other",
+      "arguments": "{\"q\":\"a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "x_1",
+      "output": "ok a"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_0",
+      "output": "ok 0"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c4b_responses_stored_item_id_vs_appended_call_id_held_first",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_0",
+       "name": "probe",
+       "args": {
+        "q": "0"
+       },
+       "result_id": "call_0"
+      },
+      {
+       "id": "fc_a",
+       "name": "other",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "x"
+      }
+     ],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "x",
+        "call_id": "call_0",
+        "name": "probe",
+        "arguments": "{\"q\":\"0\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_0",
+       "result": "ok 0",
+       "result_id": "call_0",
+       "args": {
+        "q": "0"
+       }
+      },
+      {
+       "id": "fc_a",
+       "result": "ok a",
+       "result_id": "x",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "x",
+      "call_id": "call_0",
+      "name": "probe",
+      "arguments": "{\"q\":\"0\"}",
+      "status": "completed"
+     },
+     {
+      "id": "fc_a",
+      "call_id": "x_1",
+      "type": "function_call",
+      "name": "other",
+      "arguments": "{\"q\":\"a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_0",
+      "output": "ok 0"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "x_1",
+      "output": "ok a"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c4c_responses_two_stored_items_id_equals_other_call_id",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "x",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "call_0"
+      },
+      {
+       "id": "fc_b",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "x"
+      }
+     ],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "x",
+        "call_id": "call_0",
+        "name": "probe",
+        "arguments": "{\"q\":\"a\"}",
+        "status": "completed"
+       },
+       {
+        "type": "function_call",
+        "id": "fc_b",
+        "call_id": "x",
+        "name": "probe",
+        "arguments": "{\"q\":\"b\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "x",
+       "result": "ok a",
+       "result_id": "call_0",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "fc_b",
+       "result": "ok b",
+       "result_id": "x",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "x",
+      "call_id": "call_0",
+      "name": "probe",
+      "arguments": "{\"q\":\"a\"}",
+      "status": "completed"
+     },
+     {
+      "type": "function_call",
+      "id": "fc_b",
+      "call_id": "x_1",
+      "name": "probe",
+      "arguments": "{\"q\":\"b\"}",
+      "status": "completed"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_0",
+      "output": "ok a"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "x_1",
+      "output": "ok b"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c5a_responses_result_with_result_id_no_call",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_9",
+       "result": "ok 9",
+       "result_id": "call_9",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "call_9",
+      "output": "ok 9"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c5b_responses_result_without_result_id_no_call",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_9",
+       "result": "ok 9",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "fc_9",
+      "output": "ok 9"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c5c_responses_result_names_call_but_other_result_id",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "call_1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_1",
+       "result": "ok a",
+       "result_id": "call_other",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "unresolved_tool_result"
+   }
+  },
+  {
+   "name": "c5d_responses_late_result_for_earlier_turn",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "call_1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_1",
+       "result": "ok a",
+       "result_id": "call_1",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_2",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "call_2"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "fc_2",
+       "result": "ok b",
+       "result_id": "call_2",
+       "args": {
+        "q": "b"
+       }
+      },
+      {
+       "id": "fc_1",
+       "result": "ok a again",
+       "result_id": "call_1",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "c5e_chat_result_no_call",
+   "provider": "openai-chat",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "call_9",
+       "result": "ok 9",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_9",
+      "content": "ok 9"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c4d_responses_stored_item_plus_appended_call_no_results",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "fc_a",
+       "name": "other",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "x"
+      },
+      {
+       "id": "fc_0",
+       "name": "probe",
+       "args": {
+        "q": "0"
+       },
+       "result_id": "call_0"
+      }
+     ],
+     "additional": {
+      "output_items": [
+       {
+        "type": "function_call",
+        "id": "x",
+        "call_id": "call_0",
+        "name": "probe",
+        "arguments": "{\"q\":\"0\"}",
+        "status": "completed"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "type": "function_call",
+      "id": "x",
+      "call_id": "call_0",
+      "name": "probe",
+      "arguments": "{\"q\":\"0\"}",
+      "status": "completed"
+     },
+     {
+      "id": "fc_a",
+      "call_id": "x_1",
+      "type": "function_call",
+      "name": "other",
+      "arguments": "{\"q\":\"a\"}"
+     }
+    ]
+   }
+  },
+  {
+   "name": "c6_responses_item_id_equals_call_id_first_use",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok a",
+       "result_id": "c1",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "sent": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "go"
+       }
+      ]
+     },
+     {
+      "id": "c1",
+      "call_id": "c1",
+      "type": "function_call",
+      "name": "probe",
+      "arguments": "{\"q\":\"a\"}"
+     },
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": "ok a"
+     }
+    ]
+   }
+  },
+  {
+   "name": "results_out_of_call_order_anthropic",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "result_names_another_tool_anthropic",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "name": "other",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "results_in_call_order_anthropic",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "pairs": [
+     "ok a",
+     "ok b"
+    ]
+   }
+  },
+  {
+   "name": "results_out_of_call_order_openai",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "result_names_another_tool_openai",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "name": "other",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "c1"
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "results_in_call_order_openai",
+   "provider": "openai",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       },
+       "result_id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       },
+       "result_id": "c1"
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {},
+       "result_id": "c1"
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "pairs": [
+     "ok a",
+     "ok b"
+    ]
+   }
+  },
+  {
+   "name": "results_out_of_call_order_openai-chat",
+   "provider": "openai-chat",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "result_names_another_tool_openai-chat",
+   "provider": "openai-chat",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "name": "other",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "results_in_call_order_openai-chat",
+   "provider": "openai-chat",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "pairs": [
+     "ok a",
+     "ok b"
+    ]
+   }
+  },
+  {
+   "name": "results_out_of_call_order_mistral",
+   "provider": "mistral",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "result_names_another_tool_mistral",
+   "provider": "mistral",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "name": "other",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  },
+  {
+   "name": "results_in_call_order_mistral",
+   "provider": "mistral",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "name": "probe",
+       "args": {
+        "q": "b"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool_results",
+     "results": [
+      {
+       "id": "c1",
+       "result": "ok a",
+       "args": {
+        "q": "a"
+       }
+      },
+      {
+       "id": "c1",
+       "result": "ok b",
+       "args": {}
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "pairs": [
+     "ok a",
+     "ok b"
+    ]
+   }
+  },
+  {
+   "name": "server_results_repeated_without_their_call",
+   "provider": "anthropic",
+   "messages": [
+    {
+     "role": "user",
+     "text": "go"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_9",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "a"
+       }
+      ]
+     }
+    },
+    {
+     "role": "user",
+     "text": "again"
+    },
+    {
+     "role": "assistant",
+     "tool_calls": [],
+     "additional": {
+      "content_blocks": [
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_9",
+        "content": []
+       },
+       {
+        "type": "text",
+        "text": "b"
+       }
+      ]
+     }
+    },
+    {
+     "role": "user",
+     "text": "thanks"
+    }
+   ],
+   "expected": {
+    "refused": "duplicate_tool_call_id"
+   }
+  }
+ ]
+}
