@@ -128,6 +128,10 @@ class _Used:
     def __init__(self, candidate: Callable[[str, int], str]) -> None:
         self._ids: set[str] = set()
         self._candidate = candidate
+        # The n each original id's next search starts from: every candidate
+        # below it is already used, and USED only grows, so the first free
+        # candidate is found without searching them again.
+        self._next: dict[str, int] = {}
         #: The wire id each original call id was last sent under.
         self.latest: dict[str, str] = {}
 
@@ -137,10 +141,12 @@ class _Used:
     def claim(self, original: str) -> str:
         """``original`` when unused, else the first unused candidate. Either way it joins."""
         chosen = original
-        n = 0
+        n = self._next.get(original, 1) - 1
         while chosen in self._ids:
             n += 1
             chosen = self._candidate(original, n)
+        if n:
+            self._next[original] = n + 1
         self._ids.add(chosen)
         self.latest[original] = chosen
         return chosen
@@ -181,9 +187,13 @@ class WireView:
 
 
 def apply_stored_ids(items: list[dict[str, Any]], ids: StoredIds | None) -> None:
-    """Rename the id fields of replayed stored blocks or items in place, keys kept in order."""
+    """Rename the id fields of replayed stored blocks or items in place, keys kept in order.
+
+    A field the stored block lacks (a Responses call id) is added last.
+    """
     for index, fields in (ids or {}).items():
-        items[index] = {key: fields.get(key, value) for key, value in items[index].items()}
+        renamed = {key: fields.get(key, value) for key, value in items[index].items()}
+        items[index] = {**renamed, **{key: fields[key] for key in fields if key not in renamed}}
 
 
 def _answering_message(latest: list[_Call] | None) -> list[_Call]:
