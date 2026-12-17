@@ -355,3 +355,38 @@ def test_a_list_longer_than_the_value_limit_is_refused_by_its_length() -> None:
         "Prism: tool output would be more than 1000000 JSON values, so it cannot be sent."
     )
     assert without_cache_marks([0] * 999_999, [0]) is not None
+
+
+# ---------------------------------------------------------------------------
+# A stored tool call whose arguments are a list replays to Anthropic with an
+# OBJECT input, which Anthropic requires: an empty list means no arguments,
+# and a non-empty one is not an argument object, so the answered call's
+# arguments are unusable and replaced by none. The same in every language.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arguments", [[], [1], [{}], "[]", "[1]"])
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_stored_call_with_list_arguments_replays_with_an_object_input(
+    recorder: Recorder, arguments: Any, stored: bool
+) -> None:
+    record = {"id": "call_1", "name": "lookup", "arguments": arguments}
+    call = ToolCall.from_dict(record) if stored else ToolCall("call_1", "lookup", arguments)
+    recorder.reply = ANTHROPIC_OK
+    recorder.requests.clear()
+    Prism.text().using("anthropic", "claude-sonnet-5-5").with_messages(
+        [
+            UserMessage("q"),
+            AssistantMessage("", tool_calls=[call]),
+            ToolResultMessage([ToolResult("call_1", "lookup", {}, "r")]),
+        ]
+    ).as_text()
+
+    body = json.loads(recorder.requests[0].body.decode("utf-8"))  # type: ignore[union-attr]
+    uses = [
+        block
+        for message in body["messages"]
+        for block in (message["content"] if isinstance(message["content"], list) else [])
+        if block.get("type") == "tool_use"
+    ]
+    assert [use["input"] for use in uses] == [{}]
