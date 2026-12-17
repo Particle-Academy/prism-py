@@ -229,6 +229,18 @@ def _resolved(value: Any, resolutions: dict[int, tuple[Any, Any]]) -> Any:
     return current
 
 
+def _fits_length(value: Any, values: int) -> None:
+    """Refused when a list's or tuple's entries alone would pass MAX_TOOL_OUTPUT_VALUES.
+
+    Each entry is at least one value, so it is judged by its length (the
+    builtin's, never an override) before anything is copied for it.
+    """
+    if isinstance(value, list):
+        _counted(values + list.__len__(value))
+    elif isinstance(value, tuple):
+        _counted(values + tuple.__len__(value))
+
+
 def _counted(values: int) -> int:
     """``values``, refused past MAX_TOOL_OUTPUT_VALUES."""
     from prism.errors import PrismError
@@ -295,6 +307,7 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     # Values JSON would write, a shared one once per place, as PHP counts them.
     values = 1
     parents: list[_Frame] = []
+    _fits_length(value, values)
     frame = _Frame(value, None, 1, values)
     while True:
         if frame.at < len(frame.entries):
@@ -326,6 +339,7 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
             values = _counted(values + 1)
             parents.append(frame)
             on_path.add(id(child))
+            _fits_length(child, values)
             frame = _Frame(child, key, frame.depth + 1, values)
             continue
 

@@ -297,3 +297,16 @@ def test_a_replayed_tool_result_is_reported_once_across_sends(
             assert _marks(recorder.requests[0].body.decode("utf-8")) == 0  # type: ignore[union-attr]
 
     assert _stripped_lines(caplog) == [_line(1, "web_search_tool_result", "srvtoolu_1")]
+
+
+def test_a_list_longer_than_the_value_limit_is_refused_by_its_length() -> None:
+    # The walk reads a list through list.__iter__; the length check comes first,
+    # so nothing is copied for a list that could never be sent.
+    held = [0] * 1_000_000
+    with pytest.raises(PrismError) as refused:
+        without_cache_marks({"rows": held}, [0])
+
+    assert str(refused.value) == (
+        "Prism: tool output would be more than 1000000 JSON values, so it cannot be sent."
+    )
+    assert without_cache_marks([0] * 999_999, [0]) is not None
