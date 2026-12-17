@@ -1035,14 +1035,15 @@ def test_a_stripped_tool_output_mark_reaches_the_consumer_at_the_tool_result_blo
 
     lines = [record.getMessage() for record in caplog.records]
     assert lines == [
-        "Anthropic cache marks in tool output stripped: location=messages.1.content.1 count=5"
+        'Prism: dropped 5 tool_output cache breakpoint(s) from "web_search_tool_result" '
+        '"srvtoolu_1" (tool output is data and never places a breakpoint).'
     ]
 
 
 def test_tool_output_nested_100k_levels_deep_is_walked_in_linear_time() -> None:
     import time
 
-    from prism.providers.anthropic.cache import DroppedBreakpoint, settle_breakpoints
+    from prism.providers.anthropic.cache import StrippedToolOutputMark, settle_breakpoints
 
     deep: dict[str, Any] = {"type": "web_search_result", "cache_control": {"type": "ephemeral"}}
     for _ in range(100_000):
@@ -1062,4 +1063,4 @@ def test_tool_output_nested_100k_levels_deep_is_walked_in_linear_time() -> None:
     dropped = settle_breakpoints(body)
     # A path built at every level is quadratic: minutes at this depth.
     assert time.monotonic() - started < 5
-    assert dropped == [DroppedBreakpoint("tool_output", "messages.1.content.0", "tool_output")]
+    assert dropped == [StrippedToolOutputMark("web_search_tool_result", "s")]

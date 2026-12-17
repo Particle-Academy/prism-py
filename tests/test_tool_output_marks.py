@@ -9,9 +9,14 @@ caller never asked for. Every assertion reads the request SENT.
 
 from __future__ import annotations
 
+import collections.abc
+import contextlib
 import copy
 import json
+import re
+from collections import deque
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,7 +35,7 @@ from prism import (
     canonical,
     configure_providers,
 )
-from prism.http import UrllibTransport
+from prism.http import HttpStreamResponse, UrllibStreamTransport, UrllibTransport
 from prism.value_objects import Message
 
 OPENAI_OK: dict[str, Any] = {
@@ -95,7 +100,12 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorder]:
     def send(self: UrllibTransport, request: HttpRequest) -> HttpResponse:
         return recording.send(request)
 
+    def stream(self: UrllibStreamTransport, request: HttpRequest) -> HttpStreamResponse:
+        recording.requests.append(request)
+        return HttpStreamResponse(status=200, headers={}, chunks=iter([]))
+
     monkeypatch.setattr(UrllibTransport, "send", send)
+    monkeypatch.setattr(UrllibStreamTransport, "stream", stream)
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"):
         monkeypatch.setenv(name, "k")
     saved = dict(prism.registry._FACTORIES)
@@ -173,8 +183,16 @@ def _stripped_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         record.getMessage()
         for record in caplog.records
-        if "tool output" in record.getMessage() and "stripped" in record.getMessage()
+        if "tool_output cache breakpoint(s)" in record.getMessage()
     ]
+
+
+def _line(count: int, kind: str, tool_id: str) -> str:
+    """PHP's line, for an id and type that need no escaping."""
+    return (
+        f'Prism: dropped {count} tool_output cache breakpoint(s) from "{kind}" "{tool_id}" '
+        "(tool output is data and never places a breakpoint)."
+    )
 
 
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
@@ -193,9 +211,7 @@ def test_five_marks_nested_in_a_tool_result_never_reach_the_wire(
     assert "cache_control" not in body
     # The tool's text still goes: only the marks come out.
     assert "part 4" in body
-    assert _stripped_lines(caplog) == [
-        "Prism cache marks in tool output stripped: location=messages.2.tool_results.0 count=5"
-    ]
+    assert _stripped_lines(caplog) == [_line(5, "tool_result", "call_1")]
     assert result == before
 
 
@@ -372,3 +388,389 @@ def test_a_mark_written_into_output_the_request_handed_out_is_not_sent(
 
     body = recorder.requests[0].body
     assert body is not None and "cache_control" not in body.decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The tool_output line is PHP's (particle-academy/prism #213), byte for byte:
+# one per tool result, naming its block type and tool call id JSON-escaped, so
+# an id a model or tool chose cannot break or forge a log line. The vectors
+# were written by PHP's own report() and are stored as hex.
+#
+# An invalid UTF-8 byte, which PHP holds as is and logs as U+FFFD
+# (JSON_INVALID_UTF8_SUBSTITUTE), is held here as a lone surrogate: low
+# (U+DC80 + byte, surrogateescape's form; the vectors spell the 0xFF of PHP's
+# "odd id" as U+DCFF) or high (U+D800). Each is written as U+FFFD, the line
+# byte-identical to PHP's. U+2028 and U+2029 are escaped, as PHP escapes them;
+# see "odd id" and "paragraph separator".
+# ---------------------------------------------------------------------------
+
+_VECTORS: list[dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "tool-output-report-lines.json").read_text("utf-8")
+)["vectors"]
+
+
+def _line_of(hexed: str) -> str:
+    return bytes.fromhex(hexed).decode("utf-8")
+
+
+def _marks_at_depths(count: int) -> list[Any]:
+    return [
+        {"type": "text", "text": f"needle {index}", "cache_control": {"type": "ephemeral"}}
+        if index % 2 == 0
+        else {"meta": {"deeper": {"cache_control": {"type": "ephemeral", "ttl": "1h"}}}}
+        for index in range(count)
+    ]
+
+
+def _plain_type(kind: str) -> bool:
+    return re.fullmatch("[a-z_]+", kind) is not None
+
+
+def test_the_vectors_are_phps() -> None:
+    assert len(_VECTORS) >= 15
+    assert [vector["name"] for vector in _VECTORS[:4]] == [
+        "plain tool result",
+        "replayed server tool result",
+        "odd id",
+        "no mark removed",
+    ]
+
+
+@pytest.mark.parametrize("vector", _VECTORS, ids=[vector["name"] for vector in _VECTORS])
+def test_the_line_is_phps(
+    recorder: Recorder, vector: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    from prism.cache_marks import tool_output_line
+
+    count, kind, tool_id = vector["count"], vector["type"], vector["id"]
+    output = _marks_at_depths(count) if count else [{"type": "text", "text": "clean"}]
+    refused: PrismError | None = None
+    with caplog.at_level("WARNING", logger="prism"):
+        try:
+            if kind == "tool_result":
+                recorder.reply = CHAT_OK
+                Prism.text().using("mistral", "mistral-large-latest").with_messages(
+                    [
+                        UserMessage("q"),
+                        AssistantMessage("", tool_calls=[ToolCall(tool_id, "lookup", "{}")]),
+                        ToolResultMessage([ToolResult(tool_id, "lookup", {}, output)]),
+                    ]
+                ).as_text()
+            else:
+                recorder.reply = ANTHROPIC_OK
+                stored = [
+                    {"type": "server_tool_use", "id": tool_id, "name": "web_search", "input": {}},
+                    {"type": kind, "tool_use_id": tool_id, "content": output},
+                ]
+                Prism.text().using("anthropic", "claude-sonnet-5-5").with_messages(
+                    [
+                        UserMessage("q"),
+                        AssistantMessage("found", additional_content={"content_blocks": stored}),
+                        UserMessage("n"),
+                    ]
+                ).as_text()
+        except PrismError as error:
+            refused = error
+
+    expected = [] if vector["line_hex"] is None else [_line_of(vector["line_hex"])]
+    if not _plain_type(kind):
+        # Not one plain lower-case name: refused as stored content before the
+        # strip, so its line is checked as written.
+        assert refused is not None
+        assert refused.code == "unreplayable_stored_content"
+        assert _stripped_lines(caplog) == []
+        assert tool_output_line(count, kind, tool_id) == expected[0]
+        return
+    assert refused is None or refused.code == "invalid_tool_call_id", refused
+    assert _stripped_lines(caplog) == expected
+
+
+def test_a_lone_surrogate_is_written_as_u_fffd_high_or_low(
+    recorder: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    from prism.cache_marks import tool_output_line
+
+    assert tool_output_line(1, "tool_result", "a\ud800b") == _line(1, "tool_result", "a\ufffdb")
+    assert tool_output_line(1, "tool_result", "a\udcffb") == _line(1, "tool_result", "a\ufffdb")
+    assert tool_output_line(1, "tool_result", "a\ud800") == _line(1, "tool_result", "a\ufffd")
+    assert tool_output_line(1, "tool_result", "p\u2028q\u2029r") == _line(
+        1, "tool_result", "p\\u2028q\\u2029r"
+    )
+
+
+def _conversation(held: Any, cls: type = ToolResultMessage) -> list[Message]:
+    return [
+        UserMessage("q"),
+        AssistantMessage("", tool_calls=[ToolCall("call_7", "search", "{}")]),
+        cls([held]),
+    ]
+
+
+def test_a_tool_result_is_reported_once_however_often_it_is_read_and_sent(
+    recorder: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    tool_result = ToolResult("call_7", "search", {}, _marks_at_depths(2))
+    provider = resolve_provider("mistral")
+    recorder.reply = CHAT_OK
+    with caplog.at_level("WARNING", logger="prism"):
+        request = Request(model="mistral-large-latest", messages=_conversation(tool_result))
+        assert request.messages
+        assert request.messages
+        assert len(request.dropped_cache_marks()) == 2
+        provider.text(request)
+        provider.text(request)
+        provider.text(Request(model="mistral-large-latest", messages=_conversation(tool_result)))
+        # A different tool result with the same id is its own.
+        fresh = ToolResult("call_7", "search", {}, _marks_at_depths(2))
+        provider.text(Request(model="mistral-large-latest", messages=_conversation(fresh)))
+
+    assert len(recorder.requests) == 4
+    assert all(_marks(each.body.decode("utf-8")) == 0 for each in recorder.requests if each.body)
+    assert _stripped_lines(caplog) == [_line(2, "tool_result", "call_7")] * 2
+
+
+def test_a_null_mark_is_counted_as_php_counts_it_and_none_is_sent(
+    recorder: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    result = {"rows": [{"cache_control": None, "text": "a"}], "cache_control": None}
+    route = next(each for each in ROUTES if each[0] == "mistral")
+    with caplog.at_level("WARNING", logger="prism"):
+        body = _send(recorder, route, _answered(result))
+
+    assert "cache_control" not in body
+    assert _stripped_lines(caplog) == [_line(2, "tool_result", "call_1")]
+
+
+def test_dropped_entries_name_the_tool_result() -> None:
+    from prism.cache_marks import StrippedToolOutputMark
+    from prism.text.request import Request
+
+    request = Request(
+        model="m", messages=_conversation(ToolResult("call_7", "s", {}, _marks_at_depths(3)))
+    )
+
+    assert request.dropped_cache_marks() == [StrippedToolOutputMark("tool_result", "call_7")] * 3
+    assert request.dropped_cache_marks()[0].kind == "tool_output"
+
+
+# Text is data and goes as it is: a tool that returns a STRING holding JSON
+# with marks in it has returned text, which no provider parses into content
+# and nothing edits. It can place no breakpoint, because it is not structure.
+_MARKED_TEXT = (
+    '{"cache_control":{"type":"ephemeral"},"cacheType":"ephemeral",'
+    '"content":[{"type":"text","text":"needle","cache_control":{"type":"ephemeral","ttl":"1h"}}]}'
+)
+
+
+def _keys_and_strings(body: str) -> tuple[list[str], list[str]]:
+    keys: list[str] = []
+    strings: list[str] = []
+    stack: list[Any] = [json.loads(body)]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            strings.append(current)
+        elif isinstance(current, dict):
+            keys.extend(current)
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
+    return keys, strings
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_string_tool_output_is_sent_as_the_text_it_is(
+    recorder: Recorder,
+    route: tuple[str, str, str, dict[str, Any], dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING", logger="prism"):
+        body = _send(recorder, route, _answered(_MARKED_TEXT))
+
+    keys, strings = _keys_and_strings(body)
+    assert _MARKED_TEXT in strings
+    assert "cache_control" not in keys
+    assert "cacheType" not in keys
+    assert _stripped_lines(caplog) == []
+
+
+# Review a69e092 on dc1e538, P1: messages set as a deque or any other sequence
+# are stored as a tuple and stripped like a list.
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+@pytest.mark.parametrize("kind", ["deque", "list-subclass", "sequence", "generator"])
+def test_messages_of_any_iterable_kind_are_stripped(
+    recorder: Recorder, route: tuple[str, str, str, dict[str, Any], dict[str, Any]], kind: str
+) -> None:
+    from prism.registry import resolve_provider
+
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    request = (
+        Prism.text()
+        .using(provider, model, dict(config))
+        .with_messages(_answered({"ok": 1}))
+        .to_request()
+    )
+    messages = _answered({"cache_control": {"type": "ephemeral"}})
+
+    class _List(list[Message]):
+        pass
+
+    class _Sequence(collections.abc.Sequence[Message]):
+        def __init__(self, items: list[Message]) -> None:
+            self.items = items
+
+        def __getitem__(self, index: Any) -> Any:
+            return self.items[index]
+
+        def __len__(self) -> int:
+            return len(self.items)
+
+    given: Any = {
+        "deque": deque(messages),
+        "list-subclass": _List(messages),
+        "sequence": _Sequence(messages),
+        "generator": (message for message in messages),
+    }[kind]
+    request.messages = given
+    resolve_provider(provider, **dict(config)).text(request)
+
+    body = recorder.requests[0].body
+    assert body is not None and _marks(body.decode("utf-8")) == 0
+    assert isinstance(request.messages, tuple)
+    assert len(request.dropped_cache_marks()) == 1
+
+
+# Review a69e092 on dc1e538, P2: a check that reads tool output and an encode
+# that reads it AGAIN can be told two different things. The strip reads each
+# value once, into a plain copy, and the copy is what is sent.
+_CHAT_ROUTES = [route for route in ROUTES if route[4] is CHAT_OK]
+
+
+def _send_mode(recorder: Recorder, route: Any, messages: list[Any], mode: str) -> str:
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    recorder.requests.clear()
+    pending = Prism.text().using(provider, model, dict(config)).with_messages(messages)
+    if mode == "stream":
+        with contextlib.suppress(PrismError):
+            for _event in pending.as_stream():
+                pass
+    else:
+        pending.as_text()
+    assert len(recorder.requests) == 1
+    body = recorder.requests[0].body
+    assert body is not None
+    return body.decode("utf-8")
+
+
+def _flipping_list(clean: int) -> list[Message]:
+    """A tool result message whose list turns marked after `clean` reads."""
+    clean_results = [ToolResult("call_7", "search", {}, {"ok": 1})]
+    dirty = [ToolResult("call_7", "search", {}, {"cache_control": {"type": "ephemeral"}})]
+    reads = {"n": 0}
+
+    class Flip(ToolResultMessage):
+        def __getattribute__(self, name: str) -> Any:
+            if name == "tool_results":
+                reads["n"] += 1
+                return clean_results if reads["n"] <= clean else dirty
+            return object.__getattribute__(self, name)
+
+    return _conversation(clean_results[0], Flip)
+
+
+def _flipping_result(clean: int) -> ToolResult:
+    """A tool result whose output turns marked after `clean` reads."""
+    reads = {"n": 0}
+
+    class Flip(ToolResult):
+        def __getattribute__(self, name: str) -> Any:
+            if name == "result":
+                reads["n"] += 1
+                return (
+                    {"ok": 1} if reads["n"] <= clean else {"cache_control": {"type": "ephemeral"}}
+                )
+            return object.__getattribute__(self, name)
+
+    return Flip("call_7", "search", {}, {"ok": 1})
+
+
+@pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_tool_result_list_that_turns_marked_on_a_later_read_gets_no_mark_through(
+    recorder: Recorder, route: Any, mode: str
+) -> None:
+    for clean in range(1, 9):
+        body = _send_mode(recorder, route, _flipping_list(clean), mode)
+        assert _marks(body) == 0, f"clean for {clean}"
+
+
+@pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_result_that_turns_marked_on_a_later_read_gets_no_mark_through(
+    recorder: Recorder, route: Any, mode: str
+) -> None:
+    for clean in range(1, 9):
+        body = _send_mode(recorder, route, _conversation(_flipping_result(clean)), mode)
+        assert _marks(body) == 0, f"clean for {clean}"
+
+
+@pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
+def test_a_mapping_that_hides_its_mark_from_overridable_reads_gets_none_through(
+    recorder: Recorder, route: Any
+) -> None:
+    # What JSON sends is the mapping's own items, whatever its methods say.
+    class HidesFromGet(dict[str, Any]):
+        def get(self, key: str, default: Any = None) -> Any:
+            return None if key == "cache_control" else super().get(key, default)
+
+    class HidesFromContains(dict[str, Any]):
+        def __contains__(self, key: object) -> bool:
+            return key != "cache_control" and super().__contains__(key)
+
+        def values(self) -> Any:
+            return []
+
+    class HidesFromIteration(list[Any]):
+        def __iter__(self) -> Any:
+            return iter([])
+
+    for output in (
+        HidesFromGet(cache_control={"type": "ephemeral"}, v=1),
+        {"rows": [HidesFromContains(v={"cache_control": {"type": "ephemeral"}})]},
+        {"rows": HidesFromIteration([{"cache_control": {"type": "ephemeral"}}])},
+    ):
+        body = _send_mode(recorder, route, _answered(output), "text")
+        assert _marks(body) == 0, output
+
+
+# Review a69e092 on dc1e538, P3: a stream's body is built when it is first
+# iterated, not at as_stream(). A mark written into tool output in between is
+# stripped from that body AND reported.
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_stream_strips_and_reports_a_mark_written_before_its_first_iteration(
+    recorder: Recorder, route: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _name, provider, model, config, reply = route
+    recorder.reply = reply
+    output: dict[str, Any] = {"ok": 1}
+    with caplog.at_level("WARNING", logger="prism"):
+        stream = (
+            Prism.text()
+            .using(provider, model, dict(config))
+            .with_messages(_answered(output))
+            .as_stream()
+        )
+        output["cache_control"] = {"type": "ephemeral"}
+        with contextlib.suppress(PrismError):
+            for _event in stream:
+                pass
+
+    assert len(recorder.requests) == 1
+    body = recorder.requests[0].body
+    assert body is not None and _marks(body.decode("utf-8")) == 0
+    assert _stripped_lines(caplog) == [_line(1, "tool_result", "call_1")]
