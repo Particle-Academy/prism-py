@@ -82,11 +82,11 @@ those schemas valid for their provider. Mistral's mapping is unchanged.
 Provider tools (`with_provider_tools([ProviderTool(type, name, options)])`) are
 sent first in `tools` on OpenAI Responses (`{type, ...options}`) and Anthropic
 (`{type, name, ...options}`, so `web_fetch_20250910` and `web_fetch_20260209`
-pass through as declared). On Anthropic an option named `type` or `name`, in any
-A-Z case, is refused with `provider_tool_reserved_option`. Mistral and OpenAI
-Chat Completions have no provider-tools mapping: a request declaring one is
-refused with `provider_tools_unsupported` before anything is sent, never sent
-without it.
+pass through as declared). An option that would set the declared `type` (or, on
+Anthropic, `name`) is refused with `reserved_provider_tool_option`. Mistral and
+OpenAI Chat Completions have no provider-tools mapping: a request declaring one
+is refused with `provider_tools_unsupported` before anything is sent, never
+sent without it.
 
 Every tool call in a request reaches the provider under an id of its own, on
 every provider. The first use of an id is sent as stored; a later call
