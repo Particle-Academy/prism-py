@@ -318,7 +318,9 @@ def test_marks_from_every_route_are_counted_together() -> None:
     _assert_anthropic_would_accept(body)
 
 
-def test_replayed_content_carrying_marks_counts_against_the_budget() -> None:
+def test_replayed_content_carrying_marks_spends_none_of_the_budget() -> None:
+    # A replayed reply's own marks are dropped before anything is placed: the
+    # provider's content never carries the host's caching intent.
     stored = [
         {"type": "text", "text": f"p{i}", "cache_control": {"type": "ephemeral"}} for i in range(4)
     ]
@@ -334,7 +336,8 @@ def test_replayed_content_carrying_marks_counts_against_the_budget() -> None:
         )
     )
 
-    assert "cache_control" not in body
+    assert body["cache_control"] == {"type": "ephemeral"}
+    assert len(_marks(body)) == 1
     _assert_anthropic_would_accept(body)
 
 

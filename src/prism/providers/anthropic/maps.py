@@ -399,6 +399,20 @@ def _mark_last_tool_result(items: list[dict[str, Any]], cache_type: Any) -> None
             return
 
 
+def _without_own_marks(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Replayed blocks without the ``cache_control`` they were stored with.
+
+    A replayed reply is the provider's content: its own marks never carry the
+    host's caching intent, so they go before the caller's ``cacheType`` is
+    applied. ONLY that key goes; every other field, a thinking block's
+    signature among them, stays as stored, key order included, as Anthropic
+    refuses altered thinking.
+    """
+    return [
+        {key: value for key, value in block.items() if key != "cache_control"} for block in blocks
+    ]
+
+
 def _replayed_tool_output_without_marks(blocks: list[dict[str, Any]], owner: Any) -> None:
     """Server and MCP tool results replayed from a stored turn are tool output too.
 
@@ -443,6 +457,7 @@ def _append_assistant(
         # Checked on what is replayed, as prism-ts checks it (G-521).
         refuse_ambiguous_stored_content(content_blocks)
         refuse_role_keys(content_blocks)
+        content_blocks = _without_own_marks(content_blocks)
         _replayed_tool_output_without_marks(content_blocks, message)
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
@@ -466,7 +481,7 @@ def _append_assistant(
             raise PrismError.unreplayable_stored_content()
         refuse_ambiguous_stored_content(stored)
         refuse_role_keys(stored)
-        content.extend(stored)
+        content.extend(_without_own_marks(stored))
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 

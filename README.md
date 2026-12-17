@@ -112,6 +112,8 @@ be more than 1,000,000 JSON values (a shared value counted once per place), or
 holds `inf` or `nan`, is refused with
 `invalid_tool_output` before anything is sent; a value shared by several
 references is copied once per read, and every reference gets the stripped copy.
+A replayed reply (`content_blocks`, `thinking_blocks`) is sent without the
+`cache_control` it was stored with; only that key goes, the rest as stored.
 A mark on the tool-result block itself is kept only when you placed
 it (`cacheType` on a tool result message, or `tool_result_cache_type`).
 Replayed stored content whose block or item `type` is not one plain lower-case
