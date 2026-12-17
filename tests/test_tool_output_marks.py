@@ -790,3 +790,234 @@ def test_a_stream_reports_what_its_body_was_built_without(
     body = recorder.requests[0].body
     assert body is not None and _marks(body.decode("utf-8")) == 0
     assert _stripped_lines(caplog) == [_line(1, "tool_result", "call_1")]
+
+
+# ---------------------------------------------------------------------------
+# Review on b758cf8: tool output that refers to itself looped for ever, and a
+# value shared many times over was copied once per path. Refused as PHP
+# refuses it (ToolOutputMarks::MAX_DEPTH, 480; invalid_tool_output), before
+# anything is sent; a shared value is copied once per walk.
+# ---------------------------------------------------------------------------
+
+_MISTRAL = next(each for each in ROUTES if each[0] == "mistral")
+
+
+def _try_send(recorder: Recorder, output: Any, mode: str) -> tuple[Exception | None, int]:
+    recorder.reply = CHAT_OK
+    recorder.requests.clear()
+    pending = Prism.text().using("mistral", "mistral-large-latest").with_messages(_answered(output))
+    try:
+        if mode == "stream":
+            for _event in pending.as_stream():
+                pass
+        else:
+            pending.as_text()
+    except PrismError as error:
+        if error.code != "invalid_tool_output":
+            # A stream with no chunks ends in a provider error once SENT; that is
+            # not a refusal of the output.
+            return None, len(recorder.requests)
+        return error, len(recorder.requests)
+    return None, len(recorder.requests)
+
+
+def _self_dict() -> Any:
+    value: dict[str, Any] = {"a": 1}
+    value["self"] = value
+    return value
+
+
+def _self_list() -> Any:
+    value: list[Any] = [1]
+    value.append(value)
+    return value
+
+
+def _two_down() -> Any:
+    outer: dict[str, Any] = {"rows": []}
+    outer["rows"].append({"back": outer})
+    return outer
+
+
+def _through_tuple() -> Any:
+    inner: list[Any] = []
+    value = {"t": (1, inner)}
+    inner.append(value)
+    return value
+
+
+_CYCLES = {
+    "a dict holding itself": _self_dict,
+    "a list holding itself": _self_list,
+    "a dict two levels down holding its ancestor": _two_down,
+    "a cycle through a tuple": _through_tuple,
+}
+
+
+def _nested(levels: int) -> Any:
+    value: Any = "leaf"
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+@pytest.mark.parametrize("shape", list(_CYCLES), ids=list(_CYCLES))
+def test_tool_output_that_refers_to_itself_is_refused_and_nothing_is_sent(
+    recorder: Recorder, mode: str, shape: str
+) -> None:
+    error, sent = _try_send(recorder, _CYCLES[shape](), mode)
+
+    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    assert sent == 0
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_480_nested_levels_are_sent_as_php_sends_them(recorder: Recorder, mode: str) -> None:
+    error, sent = _try_send(recorder, _nested(480), mode)
+
+    assert error is None
+    assert sent == 1
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_481_nested_levels_are_refused_as_php_refuses_them(recorder: Recorder, mode: str) -> None:
+    error, sent = _try_send(recorder, _nested(481), mode)
+
+    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    assert sent == 0
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_value_referencing_the_next_level_twice_30_deep_is_refused_at_once(
+    recorder: Recorder, mode: str
+) -> None:
+    import time
+    import tracemalloc
+
+    node: Any = {"cache_control": {"type": "ephemeral"}}
+    for _ in range(30):
+        node = {"l": node, "r": node}
+    tracemalloc.start()
+    started = time.monotonic()
+    try:
+        error, sent = _try_send(recorder, node, mode)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert error is not None and getattr(error, "code", None) == "invalid_tool_output"
+    assert sent == 0
+    assert time.monotonic() - started < 5
+    assert peak < 64 * 1024 * 1024
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+def test_a_mark_in_a_value_shared_at_different_depths_is_stripped_everywhere(
+    recorder: Recorder, mode: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    shared: dict[str, Any] = {"x": [1, 2], "cache_control": {"type": "ephemeral"}}
+    output = {"a": shared, "b": {"c": [shared, {"d": shared}]}}
+    with caplog.at_level("WARNING", logger="prism"):
+        error, sent = _try_send(recorder, output, mode)
+
+    assert error is None and sent == 1
+    body = recorder.requests[0].body
+    assert body is not None
+    text = body.decode("utf-8")
+    assert "cache_control" not in text
+    assert text.count('\\"x\\":[1,2]') + text.count('"x":[1,2]') == 3
+    # Counted per place, as PHP (which keeps no memo) counts it.
+    assert _stripped_lines(caplog) == [_line(3, "tool_result", "call_1")]
+    assert "cache_control" in shared
+
+
+def test_a_shared_value_is_copied_afresh_on_every_read() -> None:
+    from prism.text.request import Request
+
+    shared: dict[str, Any] = {"x": 1}
+    request = Request(model="m", messages=_answered({"a": shared, "b": shared}))
+    first = request.messages[2].tool_results[0].result  # type: ignore[attr-defined]
+    assert request.dropped_cache_marks() == []
+
+    shared["cache_control"] = {"type": "ephemeral"}
+    second = request.messages[2].tool_results[0].result  # type: ignore[attr-defined]
+
+    assert second is not first
+    assert "cache_control" not in json.dumps(second)
+    assert len(request.dropped_cache_marks()) == 2
+
+
+# Ruling on the hook: "once per tool result" is the LOG LINE only. What a send
+# says it dropped is always complete for that send.
+def test_what_a_send_dropped_is_complete_after_the_messages_were_read(
+    recorder: Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    from prism.cache_marks import StrippedToolOutputMark
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    provider = resolve_provider("mistral")
+    recorder.reply = CHAT_OK
+    tool_result = ToolResult("call_7", "search", {}, _marks_at_depths(5))
+    with caplog.at_level("WARNING", logger="prism"):
+        request = Request(model="mistral-large-latest", messages=_conversation(tool_result))
+        assert request.messages
+        provider.text(request)
+        first = request.dropped_cache_marks()
+        provider.text(request)
+        second = request.dropped_cache_marks()
+
+    assert first == [StrippedToolOutputMark("tool_result", "call_7")] * 5
+    assert second == first
+    assert _stripped_lines(caplog) == [_line(5, "tool_result", "call_7")]
+
+
+# The line is read by people and by log tooling: nothing in it may move the
+# cursor, reorder what is shown or end a record. One spelled-out set, the same
+# in all three languages, each written as \uXXXX.
+_ESCAPED_RANGES: dict[str, list[int]] = {
+    "C0": list(range(0x00, 0x20)),
+    "DEL": [0x7F],
+    "C1": list(range(0x80, 0xA0)),
+    "line and paragraph separators": [0x2028, 0x2029],
+    "bidi marks": [0x200E, 0x200F],
+    "bidi embeddings and overrides": list(range(0x202A, 0x202F)),
+    "bidi isolates": list(range(0x2066, 0x206A)),
+    "byte order mark": [0xFEFF],
+}
+_SHORT_ESCAPES = {0x08, 0x09, 0x0A, 0x0C, 0x0D}
+
+
+@pytest.mark.parametrize("name", list(_ESCAPED_RANGES), ids=list(_ESCAPED_RANGES))
+def test_the_line_escapes_the_set_in_the_id_on_the_wire_path(
+    recorder: Recorder, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    for codepoint in _ESCAPED_RANGES[name]:
+        tool_id = f"call{chr(codepoint)}x"
+        caplog.clear()
+        recorder.reply = CHAT_OK
+        with caplog.at_level("WARNING", logger="prism"):
+            Prism.text().using("mistral", "mistral-large-latest").with_messages(
+                [
+                    UserMessage("q"),
+                    AssistantMessage("", tool_calls=[ToolCall(tool_id, "lookup", "{}")]),
+                    ToolResultMessage([ToolResult(tool_id, "lookup", {}, _marks_at_depths(1))]),
+                ]
+            ).as_text()
+        lines = _stripped_lines(caplog)
+        assert len(lines) == 1, hex(codepoint)
+        assert chr(codepoint) not in lines[0], hex(codepoint)
+        if codepoint not in _SHORT_ESCAPES:
+            assert f'"call\\u{codepoint:04x}x"' in lines[0], hex(codepoint)
+
+
+@pytest.mark.parametrize("name", list(_ESCAPED_RANGES), ids=list(_ESCAPED_RANGES))
+def test_the_line_escapes_the_set_in_the_type(name: str) -> None:
+    from prism.cache_marks import tool_output_line
+
+    for codepoint in _ESCAPED_RANGES[name]:
+        line = tool_output_line(1, f"t{chr(codepoint)}", "id")
+        assert chr(codepoint) not in line, hex(codepoint)
+        if codepoint not in _SHORT_ESCAPES:
+            assert f'"t\\u{codepoint:04x}"' in line, hex(codepoint)
