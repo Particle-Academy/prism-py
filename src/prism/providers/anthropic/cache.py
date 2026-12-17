@@ -7,7 +7,7 @@ messages, then the automatic one). An explicit breakpoint on the last block
 whose lifetime differs from the automatic one is refused. Each is a 400.
 
 So the built body is settled here, once every route to a mark has run, by the
-reference's algorithm (G-391.2 core shapes, section 6), and a request that
+reference's algorithm, and a request that
 would be refused is never sent:
 
 - A mark DERIVED from a cache hint, and the AUTOMATIC one the caller asked for
@@ -226,7 +226,7 @@ def is_tool_result_block(block: Any) -> bool:
 
 
 def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
-    """Tool output is DATA (G-391.2).
+    """Tool output is DATA.
 
     Every ``cache_control`` inside a tool-result block of the messages is
     removed before the wire and reported as ``tool_output``: never counted and

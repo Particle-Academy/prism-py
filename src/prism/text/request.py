@@ -18,7 +18,7 @@ __all__ = ["Request"]
 class _Messages:
     """A request's messages: stored as a tuple copy, read without tool output marks.
 
-    Tool output is data on every provider (G-391.2): each tool result's
+    Tool output is data on every provider: each tool result's
     ``cache_control`` marks are taken out where every provider reads the
     messages, so one registered later reads them without too.
 

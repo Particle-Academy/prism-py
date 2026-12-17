@@ -1,4 +1,4 @@
-"""Tool output carries no cache marks on ANY provider (G-391.2).
+"""Tool output carries no cache marks on ANY provider.
 
 A gateway that speaks OpenAI's wire format (OpenRouter, Requesty) honours a
 ``cache_control`` on a content part for an Anthropic model, and a Chat
@@ -486,7 +486,7 @@ def test_the_line_is_phps(
     if not _plain_type(kind):
         # A block type that is not one plain lower-case name is refused as
         # stored content before the strip, as prism-ts and particle-academy/prism
-        # refuse it (G-521), so it has no line on the wire path: its line is
+        # refuse it, so it has no line on the wire path: its line is
         # checked as written.
         assert isinstance(refused, PrismError), refused
         assert (refused.code, str(refused)) == ("unreplayable_stored_content", _UNREPLAYABLE)
@@ -1216,7 +1216,7 @@ def test_a_replayed_block_id_holding_a_lone_surrogate_is_refused(
     assert recorder.requests == []
 
 
-# G-521: whether a replayed block is tool output (and so has its marks
+# Whether a replayed block is tool output (and so has its marks
 # stripped) must not turn on an exact-case suffix. A decoder that binds
 # `type` without regard to case or separators reads `Web_Search_Tool_Result`
 # as a tool result whose mark was never stripped. Stored content that more than

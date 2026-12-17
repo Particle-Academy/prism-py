@@ -1,4 +1,4 @@
-"""Anthropic prompt caching (G-391.2), judged only by the request that is sent.
+"""Anthropic prompt caching, judged only by the request that is sent.
 
 Every test enters where a caller does, ``Prism.text()``, and reads the bytes the
 transport was handed. None of them asks the mapping how it decided: a request
@@ -701,7 +701,7 @@ def test_a_stored_message_cannot_name_a_system_role_through_replayed_content() -
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
 
 
-# -- the proposed parity rows (G-391.2 core shapes, section 9) -------------
+# -- the proposed parity rows -------------
 
 
 def test_row_1_five_explicit_message_marks_are_refused() -> None:
@@ -840,7 +840,7 @@ def test_settling_never_modifies_the_callers_stored_content() -> None:
     assert inner == {"type": "web_search_result", "url": "u", "cache_control": None}
 
 
-# -- tool output is data (G-391.2 ruling) -------------------------------------
+# -- tool output is data -------------------------------------
 #
 # A cache_control arriving inside what a tool returned is stripped before the
 # wire, reported, never counted against the four and never a refusal. A mark

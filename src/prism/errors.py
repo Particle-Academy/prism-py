@@ -49,24 +49,24 @@ class ErrorCode(str, Enum):
     #: A guarded fetch's answer was larger than ``max_bytes`` (G-90).
     MEDIA_TOO_LARGE = "media_too_large"
     UNFETCHABLE_MEDIA = "unfetchable_media"
-    #: A ``cache_control`` value the provider would refuse (G-391.2).
+    #: A ``cache_control`` value the provider would refuse.
     INVALID_CACHE_CONTROL = "invalid_cache_control"
-    #: The caller's own cache breakpoints break the provider's limit or ordering (G-391.2).
+    #: The caller's own cache breakpoints break the provider's limit or ordering.
     CACHE_BREAKPOINT_CONFLICT = "cache_breakpoint_conflict"
-    #: A system message in the message list where the provider refuses one (G-391.2).
+    #: A system message in the message list where the provider refuses one.
     MISPLACED_SYSTEM_MESSAGE = "misplaced_system_message"
     #: A user message's additional attributes set a field that decides its role or content.
     RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
-    #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse (G-391.2).
+    #: A ``prompt_cache_key`` or ``prompt_cache_retention`` the provider would refuse.
     INVALID_PROMPT_CACHE_OPTION = "invalid_prompt_cache_option"
     #: Replayed stored provider content a decoder could read as something other
-    #: than what was checked, refused as prism-ts refuses it (G-521).
+    #: than what was checked, refused as prism-ts refuses it.
     UNREPLAYABLE_STORED_CONTENT = "unreplayable_stored_content"
     #: A tool call or tool result id that is no Unicode text (a lone surrogate),
-    #: refused before anything is sent, as prism-ts refuses it (G-391.2).
+    #: refused before anything is sent, as prism-ts refuses it.
     INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
     #: Tool output that refers to itself, nests past 480 levels, would be more
-    #: than 1,000,000 JSON values, or holds inf or nan (G-391.2).
+    #: than 1,000,000 JSON values, or holds inf or nan.
     INVALID_TOOL_OUTPUT = "invalid_tool_output"
 
 

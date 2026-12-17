@@ -154,7 +154,7 @@ def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
         stored = replayable_items(replay)
-        # Checked on what is replayed, as prism-ts checks it (G-521).
+        # Checked on what is replayed, as prism-ts checks it.
         refuse_ambiguous_stored_content(stored)
         # The same replay every other path sends for unusable arguments.
         return [

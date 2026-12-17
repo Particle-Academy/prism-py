@@ -74,7 +74,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
     }
 
     body.update(where_not_null(optional))
-    # Prefix-cache routing (G-391.2). Checked before sending; absent when unset.
+    # Prefix-cache routing. Checked before sending; absent when unset.
     body.update(openai_prompt_cache(request))
 
     return body

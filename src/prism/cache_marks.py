@@ -1,4 +1,4 @@
-"""Cache marks in tool output are data, on every provider (G-391.2).
+"""Cache marks in tool output are data, on every provider.
 
 A ``cache_control`` anywhere in what a tool returned cannot place a
 breakpoint, spend the caller's budget or get a conversation refused. Some

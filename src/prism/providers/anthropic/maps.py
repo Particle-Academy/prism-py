@@ -454,7 +454,7 @@ def _append_assistant(
         if not all(isinstance(block, Mapping) for block in replay):
             raise PrismError.unreplayable_stored_content()
         content_blocks = replay_content_blocks(replay)
-        # Checked on what is replayed, as prism-ts checks it (G-521).
+        # Checked on what is replayed, as prism-ts checks it.
         refuse_ambiguous_stored_content(content_blocks)
         refuse_role_keys(content_blocks)
         content_blocks = _without_own_marks(content_blocks)

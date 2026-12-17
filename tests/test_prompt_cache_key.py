@@ -1,4 +1,4 @@
-"""OpenAI and Mistral prefix-cache routing (G-391.2), read off the sent body."""
+"""OpenAI and Mistral prefix-cache routing, read off the sent body."""
 
 from __future__ import annotations
 

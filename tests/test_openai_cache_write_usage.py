@@ -1,4 +1,4 @@
-"""OpenAI cache writes are read back and taken out of the prompt count (G-391.2).
+"""OpenAI cache writes are read back and taken out of the prompt count.
 
 OpenAI's input count includes both cache reads and cache writes, so the prompt
 bucket is what remains once both are taken out, as the reference computes it.
