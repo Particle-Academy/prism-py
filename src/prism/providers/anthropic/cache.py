@@ -50,6 +50,7 @@ __all__ = [
     "hint_ttl",
     "is_tool_result_block",
     "settle_breakpoints",
+    "tool_output_without_marks",
     "ttl_to_seconds",
     "with_cache_control",
 ]
@@ -219,27 +220,38 @@ def _walk(value: Any, section: str) -> Iterator[tuple[dict[str, Any], _Place]]:
         stack.extend(reversed(children))
 
 
+def _is_tool_call_type(kind: Any) -> bool:
+    return isinstance(kind, str) and (kind == "tool_use" or kind.endswith("_use"))
+
+
 def is_tool_result_block(block: Any) -> bool:
-    """A tool result, known by its position rather than by its type's name.
+    """Whether ``block`` holds tool output, known by its position rather than its type's name.
 
-    A block is one when it holds a top-level ``tool_use_id`` (it answers a
-    call, whatever its type), or when its type is ``tool_result`` or ends in
-    ``_tool_result`` (a client tool's, a server or MCP tool's). Everything in
-    one is tool output, so a stored block cannot pass a mark through by
-    naming its type something new.
-
-    A tool CALL is never one, whatever it holds: a block whose type is
-    ``tool_use`` or ends in ``_use`` (``server_tool_use``, ``mcp_tool_use``)
-    keeps its input exactly as stored, a ``tool_use_id`` beside it or not.
+    A block holding a top-level ``tool_use_id`` (it answers a call, whatever
+    its type), or whose type is ``tool_result`` or ends in ``_tool_result``,
+    is a tool result: everything in it is tool output. A tool call (a type
+    that is ``tool_use`` or ends in ``_use``) holds tool output too, in every
+    key but its ``input``, whose value is sent exactly as stored (see
+    tool_output_without_marks()). So a stored block cannot pass a mark
+    through by naming its type something new.
     """
     if not isinstance(block, dict):
         return False
     kind = dict.get(block, "type")
-    if isinstance(kind, str) and (kind == "tool_use" or kind.endswith("_use")):
-        return False
-    if dict.__contains__(block, "tool_use_id"):
+    if _is_tool_call_type(kind) or dict.__contains__(block, "tool_use_id"):
         return True
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
+
+
+def tool_output_without_marks(
+    block: dict[str, Any], removed: list[int], *, keep_root_mark: bool = False
+) -> Any:
+    """A plain copy of a tool-output block without its marks.
+
+    A tool call's ``input`` is kept exactly as stored.
+    """
+    keep = "input" if _is_tool_call_type(dict.get(block, "type")) else None
+    return without_cache_marks(block, removed, keep_root_mark=keep_root_mark, keep_root_key=keep)
 
 
 def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
@@ -271,7 +283,7 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
             # The whole block in one walk, as PHP strips it: its values are
             # counted against one limit, and a value it shares between keys is
             # copied once.
-            copy: dict[str, Any] = without_cache_marks(block, removed, keep_root_mark=own)
+            copy: dict[str, Any] = tool_output_without_marks(block, removed, keep_root_mark=own)
             content[b] = copy
             kind = str(copy.get("type"))
             tool_id = _scalar_id(copy.get("tool_use_id"))

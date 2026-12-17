@@ -330,7 +330,13 @@ def _scalar(value: Any) -> Any:
     return value
 
 
-def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool = False) -> Any:
+def without_cache_marks(
+    value: Any,
+    removed: list[int],
+    *,
+    keep_root_mark: bool = False,
+    keep_root_key: str | None = None,
+) -> Any:
     """A plain copy of ``value``, as JSON would send it, without any ``cache_control`` key.
 
     The key in any ASCII case (``Cache_Control``, ``CACHE_CONTROL``) is a mark
@@ -362,6 +368,9 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
     it is, neither walked nor counted (a mark the cache API placed on the
     block); only that exact key, never another case of it.
 
+    With ``keep_root_key``, that key of ``value`` itself (a tool call's
+    ``input``) is kept as it is, neither walked nor counted.
+
     Raises PrismError ``invalid_tool_output`` when the output refers to itself
     or nests deeper than MAX_TOOL_OUTPUT_DEPTH (an object that resolves to
     itself included), when it would be more than
@@ -388,6 +397,15 @@ def without_cache_marks(value: Any, removed: list[int], *, keep_root_mark: bool 
         if frame.at < len(frame.entries):
             key, child = frame.entries[frame.at]
             frame.at += 1
+            if (
+                keep_root_key is not None
+                and frame.is_dict
+                and not parents
+                and isinstance(key, str)
+                and str.__eq__(key, keep_root_key) is True
+            ):
+                frame.out[key] = child
+                continue
             if frame.is_dict and _is_cache_control(key):
                 if keep_root_mark and not parents and _is_exact_cache_control(key):
                     frame.out[key] = child

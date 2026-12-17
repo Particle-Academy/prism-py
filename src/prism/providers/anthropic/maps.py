@@ -8,7 +8,7 @@ from typing import Any
 
 from prism import canonical
 from prism._php import data_get, where_not_null
-from prism.cache_marks import StrippedToolOutputMark, report_once, without_cache_marks
+from prism.cache_marks import StrippedToolOutputMark, report_once
 from prism.enums import CacheStability, FinishReason, ToolChoice
 from prism.errors import ErrorCode, PrismError
 from prism.providers.anthropic.cache import (
@@ -18,6 +18,7 @@ from prism.providers.anthropic.cache import (
     cache_control_from,
     hint_ttl,
     is_tool_result_block,
+    tool_output_without_marks,
     with_cache_control,
 )
 from prism.providers.anthropic.replay import replay_content_blocks
@@ -433,7 +434,7 @@ def _replayed_tool_output_without_marks(
         if not is_tool_result_block(block):
             continue
         removed = [0]
-        blocks[index] = without_cache_marks(block, removed)
+        blocks[index] = tool_output_without_marks(block, removed)
         kind = str(block.get("type"))
         tool_id = _scalar_text(block.get("tool_use_id"))
         report_once(owner, kind, tool_id, removed[0])
