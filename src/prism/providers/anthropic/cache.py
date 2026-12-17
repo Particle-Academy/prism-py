@@ -46,9 +46,11 @@ __all__ = [
     "DroppedBreakpoint",
     "PlacedMark",
     "StrippedToolOutputMark",
+    "answers_a_call",
     "cache_control_from",
     "hint_ttl",
     "is_tool_result_block",
+    "reported_id",
     "settle_breakpoints",
     "tool_output_without_marks",
     "ttl_to_seconds",
@@ -237,10 +239,29 @@ def is_tool_result_block(block: Any) -> bool:
     """
     if not isinstance(block, dict):
         return False
-    kind = dict.get(block, "type")
-    if _is_tool_call_type(kind) or dict.__contains__(block, "tool_use_id"):
+    return _is_tool_call_type(dict.get(block, "type")) or answers_a_call(block)
+
+
+def answers_a_call(block: Any) -> bool:
+    """Whether ``block`` answers a call; its own mark is tool output too.
+
+    It holds a top-level ``tool_use_id``, or its type is ``tool_result`` or
+    ends in ``_tool_result``.
+    """
+    if not isinstance(block, dict):
+        return False
+    if dict.__contains__(block, "tool_use_id"):
         return True
+    kind = dict.get(block, "type")
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
+
+
+def reported_id(block: dict[str, Any]) -> str:
+    """The id a block's marks are reported under: its ``tool_use_id``, else its ``id``."""
+    value = dict.get(block, "tool_use_id")
+    if value is None:
+        value = dict.get(block, "id")
+    return _scalar_id(value)
 
 
 def tool_output_without_marks(
@@ -286,7 +307,7 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[StrippedToolOutputMark]:
             copy: dict[str, Any] = tool_output_without_marks(block, removed, keep_root_mark=own)
             content[b] = copy
             kind = str(copy.get("type"))
-            tool_id = _scalar_id(copy.get("tool_use_id"))
+            tool_id = reported_id(copy)
             stripped.extend(StrippedToolOutputMark(kind, tool_id) for _ in range(removed[0]))
             log_tool_output_marks(removed[0], kind, tool_id)
     return stripped

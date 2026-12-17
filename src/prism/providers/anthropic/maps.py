@@ -15,9 +15,11 @@ from prism.providers.anthropic.cache import (
     UNCACHEABLE_TYPES,
     DerivedMark,
     PlacedMark,
+    answers_a_call,
     cache_control_from,
     hint_ttl,
     is_tool_result_block,
+    reported_id,
     tool_output_without_marks,
     with_cache_control,
 )
@@ -412,9 +414,15 @@ def _without_own_marks(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     applied. ONLY that key goes; every other field, a thinking block's
     signature among them, stays as stored, key order included, as Anthropic
     refuses altered thinking.
+
+    A block that answers a call (see ``answers_a_call``) keeps it here: its
+    own mark is tool output, stripped and reported with the rest.
     """
     return [
-        {key: value for key, value in block.items() if key != "cache_control"} for block in blocks
+        dict(block.items())
+        if answers_a_call(block)
+        else {key: value for key, value in block.items() if key != "cache_control"}
+        for block in blocks
     ]
 
 
@@ -436,19 +444,10 @@ def _replayed_tool_output_without_marks(
         removed = [0]
         blocks[index] = tool_output_without_marks(block, removed)
         kind = str(block.get("type"))
-        tool_id = _scalar_text(block.get("tool_use_id"))
+        tool_id = reported_id(block)
         report_once(owner, kind, tool_id, removed[0])
         if dropped is not None:
             dropped.extend(StrippedToolOutputMark(kind, tool_id) for _ in range(removed[0]))
-
-
-def _scalar_text(value: Any) -> str:
-    """A scalar as PHP's ``(string)`` writes it; anything else, empty."""
-    if isinstance(value, bool):
-        return "1" if value else ""
-    if isinstance(value, (str, int, float)):
-        return str(value)
-    return ""
 
 
 def _append_assistant(
