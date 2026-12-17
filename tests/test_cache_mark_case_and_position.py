@@ -329,3 +329,56 @@ def test_a_use_block_is_never_a_tool_result_even_with_a_tool_use_id(
     assert json.dumps(sent[0]["input"]) == json.dumps(tool_input)
     assert "cache_control" not in sent[0]
     assert heard == []
+
+
+# -- L3, per SEND: a second send of the same request reads its output again ---
+
+
+@pytest.mark.parametrize("mode", ["text", "stream"])
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_second_send_of_the_same_request_reads_and_strips_its_output_again(
+    recorder: Recorder, route: Any, mode: str
+) -> None:
+    _name, provider, model, config, reply = route
+    output: dict[str, Any] = {"v": 1}
+    heard: list[list[Any]] = []
+    pending = Prism.text().using(provider, model, dict(config)).with_messages(_answered(output))
+    request = pending.to_request()
+    request.report_cache_marks_to(lambda dropped: heard.append(list(dropped)))
+    assert pending.provider is not None
+    recorder.reply = reply
+
+    def send() -> str:
+        recorder.requests.clear()
+        if mode == "stream":
+            with contextlib.suppress(PrismError):
+                for _event in pending.provider.stream(request):  # type: ignore[union-attr]
+                    pass
+        else:
+            pending.provider.text(request)  # type: ignore[union-attr]
+        assert len(recorder.requests) == 1
+        body = recorder.requests[0].body
+        assert body is not None
+        return body.decode("utf-8")
+
+    first = send()
+    output["v"] = 2
+    output["CACHE_CONTROL"] = dict(_MARK)
+    second = send()
+
+    assert "1" in first and _keys_folding_to_the_mark(json.loads(first)) == 0
+    sent = [each for each in _decoded_tool_output(json.loads(second)) if isinstance(each, dict)]
+    assert {"v": 2} in sent or '"v": 2' in second or '"v":2' in second
+    assert _keys_folding_to_the_mark(json.loads(second)) == 0
+    assert all(_keys_folding_to_the_mark(each) == 0 for each in sent)
+    assert [[mark.to_dict() for mark in call] for call in heard] == [
+        [
+            {
+                "origin": "tool_output",
+                "reason": "tool_output",
+                "type": "tool_result",
+                "id": "call_1",
+                "step": 0,
+            }
+        ]
+    ]
