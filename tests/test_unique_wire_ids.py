@@ -32,7 +32,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "36562994dc2387a4e9eee8327ebcc1982f43d031b5eb281183336b71ff1b3493"
+VECTORS_SHA256 = "4ecc5fcf3601390ee861aa8867a52908121af8c93a48ae0256ca4645ce38699c"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -838,3 +838,26 @@ def test_every_responses_vector_is_sent_as_pinned(
     sent = [item for item in body["input"] if item.get("role") != "user"]
 
     assert sent == [_plain(item, stored=stored) for item in vector["expected"]["items"]]
+
+
+BUILT = VECTORS["responses"]["built"]["vectors"]
+
+
+def _built_turns(vector_messages: list[dict[str, Any]]) -> list[Message]:
+    """Plain text turns, so core builds every input item itself."""
+    built: list[Message] = []
+    for message in vector_messages:
+        if message["role"] == "user":
+            built.append(UserMessage(message["content"]))
+        else:
+            built.append(AssistantMessage(message["content"]))
+    return built
+
+
+@pytest.mark.parametrize("vector", BUILT, ids=[vector["id"] for vector in BUILT])
+def test_every_built_responses_turn_is_sent_as_pinned(
+    recorder: Recorder, vector: dict[str, Any]
+) -> None:
+    body = _send(recorder, ROUTE["openai-responses"], _built_turns(vector["messages"]))
+
+    assert body["input"] == vector["expected"]["items"]
