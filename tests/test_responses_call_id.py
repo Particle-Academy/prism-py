@@ -184,3 +184,29 @@ def test_a_replayed_function_call_with_no_call_id_is_sent_under_its_id(
         ("function_call_output", "fc_9"),
     ]
     assert item["call_id"] == stored_call_id
+
+
+def test_a_replayed_function_call_with_no_call_id_key_is_sent_with_one(
+    sent: list[HttpRequest],
+) -> None:
+    item = {"type": "function_call", "id": "fc_9", "name": "weather", "arguments": "{}"}
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage(
+            "",
+            tool_calls=[ToolCall("fc_9", "weather", {})],
+            additional_content={"output_items": [item]},
+        ),
+        ToolResultMessage([ToolResult("fc_9", "weather", {}, "Sunny")]),
+    ]
+    items = _tool_items(_input(sent, messages))
+
+    assert items[0] == {
+        "type": "function_call",
+        "id": "fc_9",
+        "name": "weather",
+        "arguments": "{}",
+        "call_id": "fc_9",
+    }
+    assert items[1]["call_id"] == "fc_9"
+    assert "call_id" not in item
