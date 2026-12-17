@@ -142,13 +142,32 @@ def with_cache_control(
     return copied
 
 
+#: Where a value sits: its parent's place and its own key. A location string
+#: is built from it only when one is reported, so walking deep content stays
+#: linear in its size rather than paying for a path at every level.
+_Place = tuple[Any, str]
+
+
+def _location(place: _Place) -> str:
+    keys: list[str] = []
+    at: _Place | None = place
+    while at is not None:
+        keys.append(at[1])
+        at = at[0]
+    return ".".join(reversed(keys))
+
+
 @dataclass(eq=False)
 class _Mark:
     holder: dict[str, Any]
     kind: Kind
     #: ``short`` (no ttl, or 5m), ``long`` (1h), or ``None``: not judged.
     rank: str | None
-    location: str
+    place: _Place
+
+    @property
+    def location(self) -> str:
+        return _location(self.place)
 
 
 def _rank(mark: Any) -> str | None:
@@ -180,27 +199,28 @@ def _check_shape(mark: Any, location: str) -> None:
 _DATA_KEYS = frozenset({"input", "input_schema"})
 
 
-def _walk(value: Any, path: str) -> Iterator[tuple[dict[str, Any], str]]:
-    """Every dict holding a ``cache_control`` key, in document order.
+def _walk(value: Any, section: str) -> Iterator[tuple[dict[str, Any], _Place]]:
+    """Every dict holding a ``cache_control`` key, in document order, with its place.
 
-    Iterative, so deeply nested stored content cannot exhaust the stack here.
+    Iterative, so deeply nested stored content cannot exhaust the stack here,
+    and linear: a place is a link to its parent, never a path built per level.
     """
-    # (True, holder, path) yields a holder; (False, value, path) visits a value.
-    stack: list[tuple[bool, Any, str]] = [(False, value, path)]
+    # (True, holder, place) yields a holder; (False, value, place) visits a value.
+    stack: list[tuple[bool, Any, _Place]] = [(False, value, (None, section))]
     while stack:
-        emit, current, where = stack.pop()
+        emit, current, place = stack.pop()
         if emit:
-            yield current, where
+            yield current, place
             continue
-        children: list[tuple[bool, Any, str]] = []
+        children: list[tuple[bool, Any, _Place]] = []
         if isinstance(current, dict):
             for key, item in current.items():
                 if key == "cache_control":
-                    children.append((True, current, where))
+                    children.append((True, current, place))
                 elif key not in _DATA_KEYS:
-                    children.append((False, item, f"{where}.{key}"))
+                    children.append((False, item, (place, str(key))))
         elif isinstance(current, list):
-            children = [(False, item, f"{where}.{index}") for index, item in enumerate(current)]
+            children = [(False, item, (place, str(index))) for index, item in enumerate(current)]
         stack.extend(reversed(children))
 
 
@@ -240,29 +260,29 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
         return False
 
     def clean(value: Any, where: str) -> Any:
-        # An iterative deep copy without any cache_control key, in document order.
+        # An iterative deep copy without any cache_control key, in document
+        # order. Each mark is reported at the tool-result block, `where`: a
+        # path built per level would make deep output cost quadratic time.
         root: list[Any] = [None]
-        stack: list[tuple[Any, Any, Any, str]] = [(value, root, 0, where)]
+        stack: list[tuple[Any, Any, Any]] = [(value, root, 0)]
         while stack:
-            current, parent, slot, path = stack.pop()
+            current, parent, slot = stack.pop()
             if isinstance(current, dict):
                 copy: dict[str, Any] = {}
                 parent[slot] = copy
-                children: list[tuple[Any, Any, Any, str]] = []
+                children: list[tuple[Any, Any, Any]] = []
                 for key, item in current.items():
                     if key == "cache_control":
                         if item is not None:
-                            stripped.append(DroppedBreakpoint("tool_output", path, "tool_output"))
+                            stripped.append(DroppedBreakpoint("tool_output", where, "tool_output"))
                         continue
                     copy[key] = None
-                    children.append((item, copy, key, f"{path}.{key}"))
+                    children.append((item, copy, key))
                 stack.extend(reversed(children))
             elif isinstance(current, list):
                 items: list[Any] = [None] * len(current)
                 parent[slot] = items
-                stack.extend(
-                    reversed([(item, items, i, f"{path}.{i}") for i, item in enumerate(current)])
-                )
+                stack.extend(reversed([(item, items, i) for i, item in enumerate(current)]))
             else:
                 parent[slot] = current
         return root[0]
@@ -290,11 +310,19 @@ def _strip_tool_output(body: Mapping[str, Any]) -> list[DroppedBreakpoint]:
                     elif item is not None:
                         stripped.append(DroppedBreakpoint("tool_output", where, "tool_output"))
                     continue
-                copy[key] = clean(item, f"{where}.{key}")
+                copy[key] = clean(item, where)
             content[b] = copy
 
+    # One warning per tool-result block, with its count, not one per mark: how
+    # many marks a tool's output carries is the tool's choice, and must not be
+    # how many lines it writes into the consumer's logs.
+    counts: dict[str, int] = {}
     for drop in stripped:
-        logger.warning("Anthropic cache mark in tool output stripped: location=%s", drop.location)
+        counts[drop.location] = counts.get(drop.location, 0) + 1
+    for location, count in counts.items():
+        logger.warning(
+            "Anthropic cache marks in tool output stripped: location=%s count=%d", location, count
+        )
     return stripped
 
 
@@ -342,7 +370,7 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
     marks: list[_Mark] = []
 
     for section in ("tools", "system", "messages"):
-        for holder, location in _walk(body.get(section), section):
+        for holder, place in _walk(body.get(section), section):
             mark = holder["cache_control"]
             if mark is None:
                 # A null mark is no mark. At a block position the dict is this
@@ -353,13 +381,15 @@ def settle_breakpoints(body: dict[str, Any]) -> list[DroppedBreakpoint]:
                     del holder["cache_control"]
                 continue
             if id(holder) in positions:
-                _check_shape(mark, location)
+                _check_shape(mark, _location(place))
             kind: Kind = "derived" if isinstance(mark, DerivedMark) else "explicit"
-            marks.append(_Mark(holder, kind, _rank(mark), location))
+            marks.append(_Mark(holder, kind, _rank(mark), place))
 
     if body.get("cache_control") is not None:
         _check_shape(body["cache_control"], "cache_control")
-        marks.append(_Mark(body, "automatic", _rank(body["cache_control"]), "cache_control"))
+        marks.append(
+            _Mark(body, "automatic", _rank(body["cache_control"]), (None, "cache_control"))
+        )
     else:
         body.pop("cache_control", None)
 

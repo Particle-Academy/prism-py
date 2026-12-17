@@ -11,6 +11,8 @@ BREAKING CHANGE: An Anthropic request whose cache breakpoints Anthropic would re
 - OpenAI (Responses and Chat Completions; text, structured and stream) sends the `prompt_cache_key` (a string of 1 to 64 characters) and `prompt_cache_retention` (`in_memory` or `24h`) provider options; Mistral sends `prompt_cache_key` (1 to 64 characters). A value outside those is refused with the new code `invalid_prompt_cache_option` before anything is sent.
 - OpenAI usage reads `cache_write_tokens` (`usage.input_tokens_details` on Responses, `usage.prompt_tokens_details` on Chat Completions) into `cache_write_input_tokens`, null when absent, and takes it out of `prompt_tokens` beside the cache reads, as the reference does. The Responses prompt count no longer goes below zero.
 - `prism.CacheStability` is exported.
+- Anthropic: tool output is data. A `cache_control` inside a tool-result block (`tool_result` or `*_tool_result`) is stripped from a deep copy before the wire, never counted against the four and never a refusal; the caller's stored content is not modified. The block's own mark is kept only when the cache API placed it (`cacheType` on a tool result message, `tool_result_cache_type`). Each stripped mark is a `DroppedBreakpoint` of kind and rule `tool_output`, located at its tool-result block, and logged on the `prism` logger as one warning per tool-result block with the count.
+- Anthropic: the cache-mark walk is linear in the content's size. Locations are built only for a mark that is reported, so replayed content nested deep (a tool's output among it) no longer costs time quadratic in its depth.
 
 ## 0.12.0 — 2026-11-26
 

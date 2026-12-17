@@ -87,6 +87,21 @@ native schema output by default: `text` is empty while the original JSON remains
 in the assistant message. Explicit structured tool mode raises
 `unsupported_provider_action` before HTTP; it does not run tools.
 
+Anthropic cache marks are settled on the finished request: at most four, longer
+TTLs first, and the automatic mark and then derived marks (`with_cache_hint`)
+dropped to fit; your own `cacheType` marks never are, and a request they alone
+break raises `cache_breakpoint_conflict` before HTTP. **Tool output is data:** a
+`cache_control` inside a tool-result block (`tool_result`, or a server or MCP
+tool's `*_tool_result` in replayed stored content) is stripped from a copy
+before the wire, never counted and never a refusal, and your stored content is
+not modified. A mark on the tool-result block itself is kept only when you
+placed it (`cacheType` on a tool result message, or `tool_result_cache_type`).
+Every dropped or stripped mark is reported as a warning on the `prism` logger,
+naming its kind, its location (a tool-output mark at its tool-result block,
+such as `messages.1.content.1`) and the rule; marks stripped from one
+tool-result block share one warning with their `count`. Attach a handler there
+to count them.
+
 Not every capability reaches every provider, because not every provider has one.
 `images`, `moderation`, `text_to_speech`, `files` and `batch` are OpenAI-only
 here, and `fim` is Mistral-only because Mistral is the only provider that
