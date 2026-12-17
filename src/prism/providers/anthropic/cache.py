@@ -227,12 +227,18 @@ def is_tool_result_block(block: Any) -> bool:
     ``_tool_result`` (a client tool's, a server or MCP tool's). Everything in
     one is tool output, so a stored block cannot pass a mark through by
     naming its type something new.
+
+    A tool CALL is never one, whatever it holds: a block whose type is
+    ``tool_use`` or ends in ``_use`` (``server_tool_use``, ``mcp_tool_use``)
+    keeps its input exactly as stored, a ``tool_use_id`` beside it or not.
     """
     if not isinstance(block, dict):
         return False
+    kind = dict.get(block, "type")
+    if isinstance(kind, str) and (kind == "tool_use" or kind.endswith("_use")):
+        return False
     if dict.__contains__(block, "tool_use_id"):
         return True
-    kind = dict.get(block, "type")
     return isinstance(kind, str) and (kind == "tool_result" or kind.endswith("_tool_result"))
 
 
