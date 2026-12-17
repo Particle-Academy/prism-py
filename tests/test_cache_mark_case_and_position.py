@@ -305,30 +305,62 @@ def test_each_tool_result_is_read_once_per_call_for_the_body_and_the_report(
     assert sent == [{"n": 1}] or '"n": 1' in raw.replace('\\"', '"')
 
 
-@pytest.mark.parametrize("kind", ["tool_use", "server_tool_use", "mcp_tool_use", "odd_use"])
-def test_a_use_block_is_never_a_tool_result_even_with_a_tool_use_id(
-    recorder: Recorder, kind: str
+@pytest.mark.parametrize(
+    "kind", ["tool_use", "server_tool_use", "mcp_tool_use", "odd_use", "web_search_tool_result_use"]
+)
+@pytest.mark.parametrize("with_id", [False, True])
+def test_only_the_input_of_a_use_block_is_exempt_every_other_mark_is_tool_output(
+    recorder: Recorder, kind: str, with_id: bool
 ) -> None:
+    # The input VALUE of a tool call is sent exactly as stored. Every other
+    # key of the block (and all of any block holding a tool_use_id) is tool
+    # output: its marks go, in any ASCII case at any depth, and are reported.
     heard: list[Any] = []
     tool_input = {"cache_control": dict(_MARK), "Cache_Control": 1, "q": [{"CACHE_CONTROL": 2}]}
+    block: dict[str, Any] = {
+        "type": kind,
+        "id": "use_1",
+        **({"tool_use_id": "use_0"} if with_id else {}),
+        "name": "lookup",
+        "input": tool_input,
+        "content": [{"type": "text", "text": "t", "cache_control": dict(_MARK)}],
+        "meta": {"CACHE_CONTROL": dict(_MARK)},
+        "cache_control": dict(_MARK),
+    }
+    sent = _replayed(recorder, [block], heard.extend)
+
+    assert json.dumps(sent[0]["input"]) == json.dumps(tool_input)
+    rest = {key: value for key, value in sent[0].items() if key != "input"}
+    assert _keys_folding_to_the_mark(rest) == 0
+    assert list(sent[0]) == [key for key in block if key != "cache_control"]
+    expected = {
+        "origin": "tool_output",
+        "reason": "tool_output",
+        "type": kind,
+        "id": "use_0" if with_id else "",
+        "step": 0,
+    }
+    assert [mark.to_dict() for mark in heard] == [expected] * 2
+
+
+def test_a_block_with_a_tool_use_id_and_no_input_is_all_tool_output(recorder: Recorder) -> None:
+    heard: list[Any] = []
     sent = _replayed(
         recorder,
         [
             {
-                "type": kind,
-                "id": "use_1",
-                "tool_use_id": "use_0",
-                "name": "lookup",
-                "input": tool_input,
-                "cache_control": dict(_MARK),
+                "type": "evil_use",
+                "tool_use_id": "x",
+                "content": [{"type": "text", "text": "t", "cache_control": dict(_MARK)}],
             }
         ],
         heard.extend,
     )
 
-    assert json.dumps(sent[0]["input"]) == json.dumps(tool_input)
-    assert "cache_control" not in sent[0]
-    assert heard == []
+    assert _keys_folding_to_the_mark(sent) == 0
+    assert [mark.to_dict() for mark in heard] == [
+        {"origin": "tool_output", "reason": "tool_output", "type": "evil_use", "id": "x", "step": 0}
+    ]
 
 
 # -- L3, per SEND: a second send of the same request reads its output again ---
