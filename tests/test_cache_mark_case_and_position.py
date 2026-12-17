@@ -37,9 +37,15 @@ _MARK = {"type": "ephemeral"}
 #: Every ASCII case of the mark key, each one a mark.
 _VARIANTS = ["cache_control", "Cache_Control", "CACHE_CONTROL", "cAcHe_CoNtRoL"]
 
-#: Keys that only look like the mark key: a Greek omicron, a fullwidth c, a
-#: Kelvin sign standing for k nowhere near it, and a trailing space. Data.
-_LOOKALIKES = ["cache_contrοl", "ｃache_control", "cache_control ", "cachecontrol"]
+#: Keys that only look like the mark key: a Greek omicron (U+03BF) for the o,
+#: a fullwidth c (U+FF43), a trailing space, and no underscore. Data: only
+#: ASCII A-Z is folded, never a Unicode lookalike.
+_LOOKALIKES = [
+    "cache_contr" + chr(0x03BF) + "l",
+    chr(0xFF43) + "ache_control",
+    "cache_control ",
+    "cachecontrol",
+]
 
 
 def _keys_folding_to_the_mark(value: Any) -> int:
