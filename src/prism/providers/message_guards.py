@@ -17,9 +17,10 @@ prism-ts 0.13.0, code and key list alike:
   ``thinking_blocks``, OpenAI ``output_items``) that a lenient decoder could
   read differently from what the checks here read is refused with
   ``unreplayable_stored_content``: a type that is not one plain lower-case
-  name or is a variant of a structural type, two keys that fold alike, a key
-  that folds to a structural key without being it, and a stored message item
-  whose role is not ``assistant`` (G-521).
+  name or is a variant of a structural type, a key holding a non-ASCII code
+  point, two keys equal once A-Z alone is lower-cased, an ASCII key that
+  lower-cases so to a structural key without being it, and a stored message item
+  whose role is not ``assistant``.
 - A tool call or tool result id (a replayed stored block's ``id``,
   ``tool_use_id`` or ``call_id`` too) holding a lone surrogate is refused with
   ``invalid_tool_call_id``, as prism-ts refuses it: it is no Unicode text, it
@@ -206,12 +207,29 @@ def _unambiguous_type(kind: Any) -> bool:
     return not (stripped.endswith("toolresult") and not kind.endswith("_tool_result"))
 
 
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_ASCII_LOWER = str.maketrans(_UPPER, "abcdefghijklmnopqrstuvwxyz")
+
+
+def _ascii_key(key: str) -> str | None:
+    """``key`` with A-Z alone lower-cased; None when it holds a non-ASCII code point.
+
+    The shared rule, the same in all three languages: no Unicode fold, as
+    there is no list of the folds decoders use to guess at.
+    """
+    if any(ord(char) > 0x7F for char in key):
+        return None
+    return key.translate(_ASCII_LOWER)
+
+
 def refuse_ambiguous_stored_content(objects: Iterable[Any]) -> None:
     """Refuse replayed stored blocks or items a lenient decoder could read differently.
 
-    prism-ts's ``refuseAmbiguousStoredContent``, rule for rule: two keys of one
-    object that fold alike (NFKC, lower case), or a key that folds to a
-    structural key without being it (``ID``, ``CALL_ID``, ``Type``); a ``type``
+    prism-ts's ``refuseAmbiguousStoredContent``, rule for rule, under the key
+    rule shared by all three languages: a key holding any non-ASCII code point;
+    two keys of one object equal once A-Z alone is lower-cased; an ASCII key
+    whose A-Z-lower-cased form is a structural key without being it (``ID``,
+    ``CALL_ID``, ``Type``); a ``type``
     that is not a plain lower-case name, or is a variant of a structural type;
     on a stored message item, a ``role`` other than ``assistant``. Checked on
     the top level of each block or item, where every id, type and input the
@@ -226,8 +244,8 @@ def refuse_ambiguous_stored_content(objects: Iterable[Any]) -> None:
         for key in dict.keys(item) if isinstance(item, dict) else item.keys():
             if not isinstance(key, str):
                 raise PrismError.unreplayable_stored_content()
-            form = _folded(key)
-            if form in seen or (form in _STRUCTURAL_KEYS and key != form):
+            form = _ascii_key(key)
+            if form is None or form in seen or (form in _STRUCTURAL_KEYS and key != form):
                 raise PrismError.unreplayable_stored_content()
             seen.add(form)
         kind = item.get("type")

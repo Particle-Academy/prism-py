@@ -115,7 +115,7 @@ references is copied once per read, and every reference gets the stripped copy.
 A mark on the tool-result block itself is kept only when you placed
 it (`cacheType` on a tool result message, or `tool_result_cache_type`).
 Replayed stored content whose block or item `type` is not one plain lower-case
-name, or whose keys a case-insensitive decoder could read differently, is
+name, or that holds a key with a non-ASCII code point or keys a case-insensitive decoder could read differently, is
 refused with `unreplayable_stored_content`, so whether a block is tool output
 never turns on how its type is spelled.
 Every stripped mark is reported as a warning on the `prism` logger, once per
