@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,7 +28,8 @@ class Request:
     provider_key: str | None = None
     system_prompts: list[SystemMessage] = field(default_factory=list)
     prompt: str | None = None
-    messages: list[Message] = field(default_factory=list)
+    #: Held as a tuple: see __setattr__.
+    messages: Sequence[Message] = field(default_factory=tuple)
     max_steps: int = 1
     max_tokens: int | None = None
     temperature: float | None = None
@@ -45,11 +47,13 @@ class Request:
         # messages are set (built, replaced, added to), each tool result's
         # cache marks are taken out, so every provider reads them without,
         # including one added later. What went is kept for the report.
+        # Held as a tuple, a copy: the caller's list cannot change this request
+        # after it is set, and the request's own cannot be appended to, so a
+        # message reaches it only through a set, which strips.
         if name == "messages" and isinstance(value, (list, tuple)):
             stripped, dropped = without_tool_output_marks(value)
             object.__setattr__(self, "_dropped_cache_marks", dropped)
-            if dropped:
-                value = stripped
+            value = tuple(stripped)
         object.__setattr__(self, name, value)
 
     def dropped_cache_marks(self) -> list[DroppedBreakpoint]:
