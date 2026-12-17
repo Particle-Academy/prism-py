@@ -15,6 +15,7 @@ import contextlib
 import dataclasses
 import json
 import random
+import time
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -122,6 +123,50 @@ def test_to_dict_is_asked_once_per_walk_however_often_the_object_is_held(
     # Counted once per place it is sent, as every shared value is.
     assert removed == [3]
     assert _marks(_send(recorder, ROUTES[5], {"x": row, "y": [row, row]}, "text")) == 0
+
+
+def test_a_chain_many_objects_share_is_resolved_once_in_linear_time() -> None:
+    # 2,000 objects each resolving into the same 478-long chain: each link is
+    # asked once, and the walk does not compare every link against every
+    # other (that was quadratic per object, and per object again).
+    tail: Any = Row({"a": 1})
+    links = [tail]
+    for _ in range(477):
+        tail = Row(tail)
+        links.append(tail)
+    heads = [Row(tail) for _ in range(2000)]
+
+    started = time.perf_counter()
+    walked = without_cache_marks(heads, [0])
+    elapsed = time.perf_counter() - started
+
+    assert walked == [{"a": 1}] * 2000
+    assert [link.calls for link in links] == [1] * len(links)
+    assert all(head.calls == 1 for head in heads)
+    assert elapsed < 2.0
+
+
+@pytest.mark.parametrize(("extra", "refused"), [(1, False), (2, True)])
+@pytest.mark.parametrize("tail_first", [True, False])
+def test_a_chain_through_an_already_resolved_tail_counts_the_whole_length(
+    extra: int, refused: bool, tail_first: bool
+) -> None:
+    # The limit is the whole chain's length, whether or not its tail was
+    # resolved earlier in the same walk: 480 objects are sent, 481 refused.
+    tail: Any = Row({"a": 1})
+    for _ in range(478):
+        tail = Row(tail)
+    head: Any = tail
+    for _ in range(extra):
+        head = Row(head)
+    output = [tail, head] if tail_first else [head]
+
+    if refused:
+        with pytest.raises(PrismError) as caught:
+            without_cache_marks(output, [0])
+        assert caught.value.code == "invalid_tool_output"
+    else:
+        assert without_cache_marks(output, [0]) == [{"a": 1}] * len(output)
 
 
 class _Self:
