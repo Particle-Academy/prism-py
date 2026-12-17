@@ -326,3 +326,49 @@ def test_a_tool_result_added_with_add_message_is_stripped(recorder: Recorder) ->
     assert len(request.dropped_cache_marks()) == 5
     with pytest.raises(AttributeError):
         request.messages.append(_marked_result())  # type: ignore[attr-defined]
+
+
+# The tuple is a copy, but the tool output inside it is the caller's object:
+# a mark written INTO that output after the build is the same bypass, one
+# level down. The strip has to see the output as it is when it is sent.
+def _clean_result(output: dict[str, Any]) -> list[Message]:
+    return [*_start(), ToolResultMessage([ToolResult("call_1", "lookup", {}, output)])]
+
+
+def test_a_mark_written_into_tool_output_after_the_build_is_not_sent(
+    recorder: Recorder,
+) -> None:
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    output: dict[str, Any] = {"text": "clean"}
+    request = Request(model="mistral-large-latest", messages=_clean_result(output))
+    assert request.messages
+    output["cache_control"] = {"type": "ephemeral"}
+
+    recorder.reply = CHAT_OK
+    resolve_provider("mistral").text(request)
+
+    body = recorder.requests[0].body
+    assert body is not None and "cache_control" not in body.decode("utf-8")
+    assert len(request.dropped_cache_marks()) == 1
+
+
+def test_a_mark_written_into_output_the_request_handed_out_is_not_sent(
+    recorder: Recorder,
+) -> None:
+    from prism.registry import resolve_provider
+    from prism.text.request import Request
+
+    request = Request(model="mistral-large-latest", messages=_clean_result({"text": "clean"}))
+    held = request.messages[2]
+    assert isinstance(held, ToolResultMessage)
+    result = held.tool_results[0].result
+    assert isinstance(result, dict)
+    result["cache_control"] = {"type": "ephemeral"}
+
+    recorder.reply = CHAT_OK
+    resolve_provider("mistral").text(request)
+
+    body = recorder.requests[0].body
+    assert body is not None and "cache_control" not in body.decode("utf-8")
