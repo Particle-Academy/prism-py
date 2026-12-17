@@ -1489,3 +1489,87 @@ def test_a_non_ascii_key_inside_an_opaque_value_is_not_judged(recorder: Recorder
     )
 
     assert len(recorder.requests) == 1
+
+
+# A replayed assistant reply is the provider's content, not the host's: its
+# own cache_control marks never carry the host's caching intent, so they are
+# dropped before the caller's cacheType is applied. ONLY the key goes: a
+# thinking block's signature, and every other field, key order included, are
+# sent byte for byte, as Anthropic refuses altered thinking.
+_SIGNED = {
+    "type": "thinking",
+    "thinking": "step one",
+    "cache_control": {"type": "ephemeral"},
+    "signature": "EqQBCkgIBBABGAIiQL",
+}
+_REPLAYED_MARKS = {
+    "content_blocks text": (
+        "content_blocks",
+        [{"type": "text", "cache_control": {"type": "ephemeral", "ttl": "1h"}, "text": "t"}],
+        [{"type": "text", "text": "t"}],
+    ),
+    "content_blocks thinking": (
+        "content_blocks",
+        [dict(_SIGNED), {"type": "text", "text": "t"}],
+        [
+            {"type": "thinking", "thinking": "step one", "signature": "EqQBCkgIBBABGAIiQL"},
+            {"type": "text", "text": "t"},
+        ],
+    ),
+    "thinking_blocks": (
+        "thinking_blocks",
+        [dict(_SIGNED)],
+        [{"type": "thinking", "thinking": "step one", "signature": "EqQBCkgIBBABGAIiQL"}],
+    ),
+    "a null mark": (
+        "content_blocks",
+        [{"type": "text", "text": "t", "cache_control": None}],
+        [{"type": "text", "text": "t"}],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "blocks", "sent"), list(_REPLAYED_MARKS.values()), ids=list(_REPLAYED_MARKS)
+)
+def test_a_replayed_reply_carries_none_of_its_own_cache_marks(
+    recorder: Recorder, key: str, blocks: list[Any], sent: list[Any]
+) -> None:
+    held = copy.deepcopy(blocks)
+    _replay(recorder, blocks, key=key)
+
+    body = recorder.requests[0].body
+    assert body is not None
+    text = body.decode("utf-8")
+    assert "cache_control" not in text
+    assistant = json.loads(text)["messages"][1]
+    assert assistant["role"] == "assistant"
+    content = assistant["content"]
+    if key == "thinking_blocks":
+        content = content[: len(sent)]
+    # Byte for byte, key order included.
+    assert json.dumps(content) == json.dumps(sent)
+    assert blocks == held
+
+
+def test_the_callers_own_mark_on_a_replayed_reply_is_kept(recorder: Recorder) -> None:
+    recorder.reply = ANTHROPIC_OK
+    recorder.requests.clear()
+    stored = AssistantMessage(
+        "found",
+        additional_content={
+            "content_blocks": [
+                {"type": "text", "text": "t", "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+            ]
+        },
+    ).with_provider_options({"cacheType": "ephemeral"})
+    Prism.text().using("anthropic", "claude-sonnet-5-5").with_messages(
+        [UserMessage("q"), stored, UserMessage("n")]
+    ).as_text()
+
+    body = recorder.requests[0].body
+    assert body is not None
+    assistant = json.loads(body.decode("utf-8"))["messages"][1]
+    assert assistant["content"] == [
+        {"type": "text", "text": "t", "cache_control": {"type": "ephemeral"}}
+    ]
