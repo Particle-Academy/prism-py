@@ -6,8 +6,10 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage
+from prism.value_objects.tool_call import ToolCall
+from prism.value_objects.tool_result import ToolResult
 
-__all__ = ["replayable_messages"]
+__all__ = ["replayable_messages", "results_in_call_order"]
 
 
 def replayable_messages(messages: Sequence[Message]) -> list[Message]:
@@ -41,3 +43,62 @@ def replayable_messages(messages: Sequence[Message]) -> list[Message]:
             replayable[index] = replace(message, tool_calls=calls)
 
     return replayable
+
+
+def results_in_call_order(messages: Sequence[Message]) -> list[Message]:
+    """Each step's results in the order of its calls, when every result is placed.
+
+    A step is one assistant message's calls; it is answered by the tool-result
+    messages after it, until the next assistant message carrying calls, and a
+    result never leaves its message. A result is placed by the step's only
+    call with its id; where the id repeats in the step, by the only such call
+    with its tool name. When any result of a message cannot be placed (it has
+    no name, its name is shared by several calls with its id, no call has its
+    id, or its call is already taken), the message keeps its order, and its
+    results are paired in order when ids are assigned. A step whose call ids
+    are all distinct is never reordered. Arguments never place a result. The
+    stored messages are not changed.
+    """
+    ordered = list(messages)
+    step: Sequence[ToolCall] = ()
+
+    for index, message in enumerate(ordered):
+        if isinstance(message, AssistantMessage):
+            if message.tool_calls:
+                step = message.tool_calls
+            continue
+        if not isinstance(message, ToolResultMessage) or len(message.tool_results) < 2:
+            continue
+        places = _places(message.tool_results, step)
+        if places is None or places == sorted(places):
+            continue
+        in_order = sorted(zip(places, message.tool_results, strict=True), key=lambda pair: pair[0])
+        ordered[index] = replace(message, tool_results=[result for _place, result in in_order])
+
+    return ordered
+
+
+def _places(results: Sequence[ToolResult], step: Sequence[ToolCall]) -> list[int] | None:
+    """Per result, the place in the step of the call it answers; None when one cannot be placed."""
+    by_id: dict[str, list[int]] = {}
+    for at, call in enumerate(step):
+        by_id.setdefault(call.id, []).append(at)
+    if all(len(places) == 1 for places in by_id.values()):
+        return None
+
+    taken: set[int] = set()
+    places: list[int] = []
+    for result in results:
+        same = by_id.get(result.tool_call_id, [])
+        if len(same) != 1:
+            name = result.tool_name
+            if not (isinstance(name, str) and name):
+                return None
+            same = [at for at in same if step[at].name == name]
+            if len(same) != 1:
+                return None
+        if same[0] in taken:
+            return None
+        taken.add(same[0])
+        places.append(same[0])
+    return places

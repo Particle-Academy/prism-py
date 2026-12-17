@@ -48,7 +48,10 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
-from prism.value_objects.replayable_messages import replayable_messages
+from prism.value_objects.replayable_messages import (
+    replayable_messages,
+    results_in_call_order,
+)
 
 __all__ = [
     "SYSTEM_IN_CONVERSATION_MODELS",
@@ -243,7 +246,9 @@ def map_messages(
     volatile_seen = False
 
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.ANTHROPIC)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.ANTHROPIC
+    )
     for index, message in enumerate(replayable_messages(view.messages)):
         explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
         # Tagged as placed through the cache API, so a tool-result block's own

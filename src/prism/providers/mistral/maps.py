@@ -31,7 +31,10 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
-from prism.value_objects.replayable_messages import replayable_messages
+from prism.value_objects.replayable_messages import (
+    replayable_messages,
+    results_in_call_order,
+)
 
 __all__ = [
     "map_finish_reason",
@@ -255,5 +258,7 @@ def map_tool_choice(choice: str | ToolChoice | None) -> str | dict[str, Any] | N
 
 def _conversation(messages: Sequence[Message]) -> list[Message]:
     """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
-    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.MISTRAL)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.MISTRAL
+    )
     return replayable_messages(view.messages)

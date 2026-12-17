@@ -35,7 +35,10 @@ from prism.value_objects import (
     UserMessage,
 )
 from prism.value_objects.media_file import Document, Image
-from prism.value_objects.replayable_messages import replayable_messages
+from prism.value_objects.replayable_messages import (
+    replayable_messages,
+    results_in_call_order,
+)
 from prism.value_objects.tool_call import ToolCall as _ToolCall
 
 __all__ = [
@@ -68,7 +71,9 @@ def map_messages(
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.RESPONSES)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.RESPONSES
+    )
     conversation = replayable_messages(view.messages)
     stored_ids = [None] * len(system_prompts) + [
         view.stored.get(index) for index in range(len(conversation))

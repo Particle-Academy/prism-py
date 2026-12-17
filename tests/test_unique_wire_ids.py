@@ -575,8 +575,13 @@ def test_ids_already_unique_are_sent_unchanged(
             ):
                 block["id"] = wire["id"]
         else:
-            for result, wire in zip(copy["results"], sent["results"], strict=True):
+            # Stored as sent: in the order sent, each found by its content.
+            by_content = {result["content"]: result for result in copy["results"]}
+            copy["results"] = []
+            for wire in sent["results"]:
+                result = by_content[wire["content"]]
                 result["id"] = wire.get("call_id", wire["id"]) if responses else wire["id"]
+                copy["results"].append(result)
         rewired.append(copy)
 
     again = _send(recorder, route, _messages(rewired, responses=responses))

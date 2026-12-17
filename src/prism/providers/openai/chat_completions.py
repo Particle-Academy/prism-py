@@ -54,7 +54,10 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
-from prism.value_objects.replayable_messages import replayable_messages
+from prism.value_objects.replayable_messages import (
+    replayable_messages,
+    results_in_call_order,
+)
 
 __all__ = [
     "build_chat_request_body",
@@ -428,5 +431,7 @@ def _int(value: Any) -> int:
 
 def _conversation(messages: Sequence[Message]) -> list[Message]:
     """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
-    view = unique_wire_ids(refuse_invalid_tool_call_ids(messages), WireForm.CHAT)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.CHAT
+    )
     return replayable_messages(view.messages)
