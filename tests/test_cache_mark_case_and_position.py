@@ -351,6 +351,8 @@ def test_a_replayed_result_reports_every_mark_its_own_included_under_its_tool_us
     recorder: Recorder, kind: str, with_id: bool
 ) -> None:
     heard: list[Any] = []
+    # A tool_result block always names its call; the other kinds may not.
+    with_id = with_id or kind == "tool_result"
     block: dict[str, Any] = {
         "type": kind,
         "id": "use_1",

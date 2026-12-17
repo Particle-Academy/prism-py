@@ -1046,15 +1046,24 @@ def test_a_step_whose_every_result_is_placed_is_sent_in_call_order(
 
 
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
-def test_a_step_with_a_result_no_name_places_keeps_row_order_and_is_refused(
+def test_a_step_whose_shared_names_fill_their_calls_in_row_order_is_sent_in_call_order(
     recorder: Recorder, route: Any
 ) -> None:
     messages = _step(
         route[0] == "openai-responses",
         "c1:gated c1:plain c2:probe:1 c2:probe:2",
-        "c1:plain c1:gated c2:probe c2:probe",
+        "c1:plain c1:gated c2:probe:1 c2:probe:2",
     )
-    assert _refused(recorder, route, messages).code == "duplicate_tool_call_id"
+    sent = _sent(_send(recorder, route, messages), route[0])
+
+    results = [row for row in sent if row[0] == "result"]
+    assert [row[2] for row in results] == [
+        "ok c1 gated 0",
+        "ok c1 plain 0",
+        "ok c2 probe 1",
+        "ok c2 probe 2",
+    ]
+    assert [row[1] for row in results] == _ids(sent, "call")
 
 
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
@@ -1064,3 +1073,182 @@ def test_a_step_with_distinct_ids_is_sent_in_row_order(recorder: Recorder, route
 
     results = [row for row in sent if row[0] == "result"]
     assert [row[2] for row in results] == ["ok c2 probe 0", "ok c1 probe 0"]
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_results_sharing_an_id_and_a_name_fill_those_calls_in_row_order(
+    recorder: Recorder, route: Any
+) -> None:
+    """b/free, b/echo, b/free answered free, free, echo: each result to its own call."""
+    messages = _step(
+        route[0] == "openai-responses",
+        "b:free:1 b:echo b:free:2",
+        "b:free:1 b:free:2 b:echo",
+    )
+    sent = _sent(_send(recorder, route, messages), route[0])
+
+    results = [row for row in sent if row[0] == "result"]
+    assert [row[2] for row in results] == ["ok b free 1", "ok b echo 0", "ok b free 2"]
+    assert [row[1] for row in results] == _ids(sent, "call")
+    assert len(set(_ids(sent, "call"))) == 3
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_same_name_results_whose_arguments_contradict_row_order_are_refused(
+    recorder: Recorder, route: Any
+) -> None:
+    rid = "x" if route[0] == "openai-responses" else None
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[
+                ToolCall("x", "echo", {"v": 1}, result_id=rid),
+                ToolCall("x", "echo", {"v": 9}, result_id=rid),
+            ],
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("x", "echo", {"v": 9}, "r9", tool_call_result_id=rid),
+                ToolResult("x", "echo", {"v": 1}, "r1", tool_call_result_id=rid),
+            ]
+        ),
+    ]
+    assert _refused(recorder, route, messages).code == "duplicate_tool_call_id"
+
+
+# ---------------------------------------------------------------------------
+# a call no stored content holds, and an item id that is no id
+# ---------------------------------------------------------------------------
+
+
+def _anthropic_turn(
+    calls: list[ToolCall], blocks: list[dict[str, Any]], answered: bool = True
+) -> list[Message]:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=calls, additional_content={"content_blocks": blocks}),
+    ]
+    if answered:
+        messages.append(
+            ToolResultMessage(
+                [ToolResult(call.id, "", {}, f"ok {at}") for at, call in enumerate(calls)]
+            )
+        )
+    return messages
+
+
+def test_an_anthropic_call_no_stored_block_holds_is_sent_after_the_blocks(
+    recorder: Recorder,
+) -> None:
+    calls = [ToolCall("t1", "probe", {"q": "a"}), ToolCall("t2", "probe", {"q": "b"})]
+    blocks = [
+        {"type": "text", "text": "looking"},
+        {"type": "tool_use", "id": "t1", "name": "probe", "input": {"q": "a"}},
+    ]
+    body = _send(recorder, ROUTE["anthropic"], _anthropic_turn(calls, blocks))
+
+    assert body["messages"][1]["content"] == [
+        {"type": "text", "text": "looking"},
+        {"type": "tool_use", "id": "t1", "name": "probe", "input": {"q": "a"}},
+        {"type": "tool_use", "id": "t2", "name": "probe", "input": {"q": "b"}},
+    ]
+    assert [block["tool_use_id"] for block in body["messages"][2]["content"]] == ["t1", "t2"]
+
+
+def test_an_appended_anthropic_call_whose_id_is_held_is_renamed(recorder: Recorder) -> None:
+    calls = [ToolCall("t1", "probe", {"q": "a"}), ToolCall("t1", "probe", {"q": "b"})]
+    blocks = [{"type": "tool_use", "id": "t1", "name": "probe", "input": {"q": "a"}}]
+    body = _send(recorder, ROUTE["anthropic"], _anthropic_turn(calls, blocks))
+
+    assert body["messages"][1]["content"] == [
+        {"type": "tool_use", "id": "t1", "name": "probe", "input": {"q": "a"}},
+        {"type": "tool_use", "id": "t1_1", "name": "probe", "input": {"q": "b"}},
+    ]
+    assert [block["tool_use_id"] for block in body["messages"][2]["content"]] == ["t1", "t1_1"]
+
+
+def test_a_stored_block_holds_its_call_by_id_and_arguments_whatever_its_name(
+    recorder: Recorder,
+) -> None:
+    calls = [ToolCall("t1", "probe", {"q": "a"})]
+    blocks = [{"type": "tool_use", "id": "t1", "name": "renamed", "input": {"q": "a"}}]
+    body = _send(recorder, ROUTE["anthropic"], _anthropic_turn(calls, blocks))
+
+    assert body["messages"][1]["content"] == blocks
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_an_appended_call_with_unusable_arguments_is_refused(
+    recorder: Recorder, route_name: str
+) -> None:
+    rid = "t2" if route_name == "openai-responses" else None
+    calls = [
+        ToolCall("t1", "probe", {"q": "a"}, result_id="t1" if rid else None),
+        ToolCall("t2", "probe", "{not json", result_id=rid),
+    ]
+    if route_name == "anthropic":
+        stored: dict[str, Any] = {
+            "content_blocks": [
+                {"type": "tool_use", "id": "t1", "name": "probe", "input": {"q": "a"}}
+            ]
+        }
+    else:
+        stored = {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "t1",
+                    "call_id": "t1",
+                    "name": "probe",
+                    "arguments": '{"q":"a"}',
+                }
+            ]
+        }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=calls, additional_content=stored),
+        ToolResultMessage(
+            [
+                ToolResult("t1", "", {}, "ok", tool_call_result_id="t1" if rid else None),
+                ToolResult("t2", "", {}, "ok", tool_call_result_id=rid),
+            ]
+        ),
+    ]
+    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
+
+
+def test_a_responses_call_with_an_empty_item_id_is_sent_without_one(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=[ToolCall("", "probe", {"q": "a"}, result_id="c1")]),
+        ToolResultMessage([ToolResult("", "", {}, "ok", tool_call_result_id="c1")]),
+    ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+
+    assert body["input"][1] == {
+        "call_id": "c1",
+        "type": "function_call",
+        "name": "probe",
+        "arguments": '{"q":"a"}',
+    }
+    assert body["input"][2]["call_id"] == "c1"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "tool_use", "name": "probe", "input": {}},
+        {"type": "tool_result", "content": "ok"},
+    ],
+    ids=["tool_use", "tool_result"],
+)
+def test_a_stored_call_or_result_block_with_no_id_is_refused(
+    recorder: Recorder, block: dict[str, Any]
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", additional_content={"content_blocks": [block]}),
+        UserMessage("again"),
+    ]
+    assert _refused(recorder, ROUTE["anthropic"], messages).code == "invalid_tool_call_id"
