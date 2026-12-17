@@ -32,7 +32,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "d6e85c60d2a22d969fabb6fb5bb8283852d4f5bc07d0f722efb498e4aaa89273"
+VECTORS_SHA256 = "0e75bf484499a2fbca6a762d918c001db1a928114793b0bb2c3416d2e21bacf5"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -165,8 +165,8 @@ def _messages(vector_messages: list[dict[str, Any]], *, responses: bool) -> list
             results = [
                 ToolResult(
                     result["id"],
-                    "weather",
-                    {},
+                    result.get("name", ""),
+                    dict(result.get("arguments", {})),
                     result["content"],
                     tool_call_result_id=result["id"] if responses else None,
                 )
@@ -873,8 +873,7 @@ CORE = VECTORS["core"]["vectors"]
 def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
     """A core vector's messages as core messages.
 
-    A result's arguments are those it records, none when absent; a result
-    records no tool name.
+    A result's name and arguments are those it records, none when absent.
     """
     built: list[Message] = []
     for message in vector_messages:
@@ -904,7 +903,7 @@ def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
                     [
                         ToolResult(
                             result["id"],
-                            "",
+                            result.get("name", ""),
                             dict(result.get("arguments", {})),
                             result["content"],
                             tool_call_result_id=result.get("call_id"),
@@ -994,3 +993,69 @@ def test_an_empty_id_is_no_id_and_is_refused_before_send(
     recorder: Recorder, route_name: str, messages: list[Message]
 ) -> None:
     assert _refused(recorder, ROUTE[route_name], messages).code == "invalid_tool_call_id"
+
+
+def _step(responses: bool, calls: str, results: str) -> list[Message]:
+    """One step: calls and results as space-separated ``id:name[:n]`` rows, in that order."""
+
+    def row(text: str) -> tuple[str, str, int]:
+        parts = text.split(":")
+        return parts[0], parts[1], int(parts[2]) if len(parts) > 2 else 0
+
+    def rid(call_id: str) -> str | None:
+        return call_id if responses else None
+
+    built_calls = [
+        ToolCall(i, name, {"n": n}, result_id=rid(i))
+        for i, name, n in (row(each) for each in calls.split())
+    ]
+    built_results = [
+        ToolResult(i, name, {}, f"ok {i} {name} {n}", tool_call_result_id=rid(i))
+        for i, name, n in (row(each) for each in results.split())
+    ]
+    return [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=built_calls),
+        ToolResultMessage(built_results),
+    ]
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_step_whose_every_result_is_placed_is_sent_in_call_order(
+    recorder: Recorder, route: Any
+) -> None:
+    messages = _step(
+        route[0] == "openai-responses", "c2:probe c1:gated c1:plain", "c1:plain c2:probe c1:gated"
+    )
+    stored = list(messages[2].tool_results) if isinstance(messages[2], ToolResultMessage) else []
+    sent = _sent(_send(recorder, route, messages), route[0])
+
+    calls = _ids(sent, "call")
+    results = [row for row in sent if row[0] == "result"]
+    assert [row[2] for row in results] == ["ok c2 probe 0", "ok c1 gated 0", "ok c1 plain 0"]
+    assert [row[1] for row in results] == calls
+    assert len(set(calls)) == 3
+    # The stored message is not changed.
+    assert isinstance(messages[2], ToolResultMessage)
+    assert list(messages[2].tool_results) == stored
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_step_with_a_result_no_name_places_keeps_row_order_and_is_refused(
+    recorder: Recorder, route: Any
+) -> None:
+    messages = _step(
+        route[0] == "openai-responses",
+        "c1:gated c1:plain c2:probe:1 c2:probe:2",
+        "c1:plain c1:gated c2:probe c2:probe",
+    )
+    assert _refused(recorder, route, messages).code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
+def test_a_step_with_distinct_ids_is_sent_in_row_order(recorder: Recorder, route: Any) -> None:
+    messages = _step(route[0] == "openai-responses", "c1:probe c2:probe", "c2:probe c1:probe")
+    sent = _sent(_send(recorder, route, messages), route[0])
+
+    results = [row for row in sent if row[0] == "result"]
+    assert [row[2] for row in results] == ["ok c2 probe 0", "ok c1 probe 0"]
