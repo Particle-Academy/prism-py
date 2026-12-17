@@ -284,6 +284,25 @@ def test_a_responses_call_with_no_item_id_gets_a_minted_one_and_keeps_its_call_i
     ]
 
 
+@pytest.mark.parametrize("call_id", [None, ""])
+def test_a_responses_call_with_no_call_id_gets_a_minted_one(call_id: str | None) -> None:
+    item: dict[str, Any] = {"type": "function_call", "name": "probe", "arguments": "{}"}
+    if call_id is not None:
+        item["call_id"] = call_id
+    complete = {
+        **_responses_complete(),
+        "output": [{**item, "status": "completed"}, *OK["openai-responses"]["output"]],
+    }
+
+    calls = _received("openai-responses", "complete", complete, [])
+    body = _check("openai-responses", calls, f"openai_{ULID}", 1)
+
+    assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
+    assert calls[0].result_id != calls[0].id
+    outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
+    assert outputs == [calls[0].result_id]
+
+
 def test_a_streamed_responses_call_with_no_id_gets_a_minted_one() -> None:
     frames = _data(
         [
@@ -302,7 +321,11 @@ def test_a_streamed_responses_call_with_no_id_gets_a_minted_one() -> None:
         ]
     )
     calls = _received("openai-responses", "streamed", None, frames)
-    _check("openai-responses", calls, f"openai_{ULID}", 1)
+    body = _check("openai-responses", calls, f"openai_{ULID}", 1)
+
+    assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
+    outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
+    assert outputs == [calls[0].result_id]
 
 
 ANTHROPIC_BLOCKS = [

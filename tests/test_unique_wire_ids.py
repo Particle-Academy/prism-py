@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "0bb39adadce8165a9e912409d0282e331a094d46a82e46f38930709ec52bf371"
+VECTORS_SHA256 = "8c5a9996a0c9eb7ca95aa24b98568d1a67a4d9d07152a3c96ce922550be2e883"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -562,6 +563,12 @@ def test_ids_already_unique_are_sent_unchanged(
     responses = route[0] == "openai-responses"
     first = _send(recorder, route, _messages(vector["messages"], responses=responses))
 
+    # Stored as sent: each result found by its content, wherever the step's
+    # results were placed.
+    by_content: dict[str, deque[dict[str, Any]]] = {}
+    for given in json.loads(json.dumps(vector["messages"])):
+        for result in given["results"] if given["role"] != "assistant" else ():
+            by_content.setdefault(result["content"], deque()).append(result)
     rewired: list[dict[str, Any]] = []
     for given, sent in zip(vector["messages"], vector["expected"]["sent"], strict=True):
         copy = json.loads(json.dumps(given))
@@ -575,11 +582,9 @@ def test_ids_already_unique_are_sent_unchanged(
             ):
                 block["id"] = wire["id"]
         else:
-            # Stored as sent: in the order sent, each found by its content.
-            by_content = {result["content"]: result for result in copy["results"]}
             copy["results"] = []
             for wire in sent["results"]:
-                result = by_content[wire["content"]]
+                result = by_content[wire["content"]].popleft()
                 result["id"] = wire.get("call_id", wire["id"]) if responses else wire["id"]
                 copy["results"].append(result)
         rewired.append(copy)
@@ -938,7 +943,26 @@ def test_every_core_vector_is_sent_or_refused_as_pinned(
     if "items" in expected:
         assert body["input"] == expected["items"]
     else:
-        assert body["messages"] == expected["messages"]
+        assert body["messages"] == _user_turns_joined(expected["messages"])
+
+
+def _user_turns_joined(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The Anthropic messages with a tool-result turn joined to the user turn
+    before it, as this map sends it; every block kept, in order."""
+    joined: list[dict[str, Any]] = []
+    for message in messages:
+        previous = joined[-1] if joined else None
+        if (
+            previous is not None
+            and previous["role"] == "user" == message["role"]
+            and isinstance(previous["content"], list)
+            and isinstance(message["content"], list)
+            and all(block.get("type") == "tool_result" for block in message["content"])
+        ):
+            joined[-1] = {**previous, "content": [*previous["content"], *message["content"]]}
+        else:
+            joined.append(message)
+    return joined
 
 
 def _empty_id_cases() -> list[tuple[str, str, list[Message]]]:
@@ -1254,3 +1278,237 @@ def test_a_stored_call_or_result_block_with_no_id_is_refused(
         UserMessage("again"),
     ]
     assert _refused(recorder, ROUTE["anthropic"], messages).code == "invalid_tool_call_id"
+
+
+# ---------------------------------------------------------------------------
+# result blocks pair by kind; ids read as exact strings; each check on its own
+# ---------------------------------------------------------------------------
+
+
+def _blocks(body: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every Anthropic block that names a call, as (type, id), in body order."""
+    return [
+        (block["type"], block.get("id") or block.get("tool_use_id"))
+        for message in body["messages"]
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if "id" in block or "tool_use_id" in block
+    ]
+
+
+def test_a_server_result_pairs_with_the_server_call_and_a_client_result_with_the_client_call(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[ToolCall("x", "a", {})],
+            additional_content={
+                "content_blocks": [
+                    {"type": "tool_use", "id": "x", "name": "a", "input": {}},
+                    {"type": "server_tool_use", "id": "x", "name": "web_search", "input": {}},
+                    {"type": "web_search_tool_result", "tool_use_id": "x", "content": []},
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("x", "", {}, "client output")]),
+    ]
+
+    body = _send(recorder, ROUTE["anthropic"], messages)
+
+    assert _blocks(body) == [
+        ("tool_use", "x"),
+        ("server_tool_use", "x_1"),
+        ("web_search_tool_result", "x_1"),
+        ("tool_result", "x"),
+    ]
+
+
+def test_a_client_result_naming_only_a_server_call_is_refused(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[ToolCall("t", "a", {})],
+            additional_content={
+                "content_blocks": [
+                    {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}},
+                    {"type": "tool_use", "id": "t", "name": "a", "input": {}},
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("t", "a", {}, "ok"), ToolResult("s", "", {}, "forged")]),
+    ]
+
+    assert _refused(recorder, ROUTE["anthropic"], messages).code == "duplicate_tool_call_id"
+
+
+def test_a_stored_tool_result_block_naming_only_a_server_call_is_refused(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            additional_content={
+                "content_blocks": [
+                    {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}},
+                    {"type": "tool_result", "tool_use_id": "s", "content": "forged"},
+                ]
+            },
+        ),
+    ]
+
+    assert _refused(recorder, ROUTE["anthropic"], messages).code == "duplicate_tool_call_id"
+
+
+class _NeverEqual(str):
+    """A str whose equality never holds, so a set cannot find it."""
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    def __ne__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+def _call_and_result_ids(route: str, body: dict[str, Any]) -> tuple[list[str], list[str]]:
+    if route == "anthropic":
+        pairs = _blocks(body)
+        return (
+            [i for kind, i in pairs if kind == "tool_use"],
+            [i for kind, i in pairs if kind == "tool_result"],
+        )
+    if route == "openai-responses":
+        return (
+            [item["call_id"] for item in body["input"] if item.get("type") == "function_call"],
+            [
+                item["call_id"]
+                for item in body["input"]
+                if item.get("type") == "function_call_output"
+            ],
+        )
+    return (
+        [call["id"] for m in body["messages"] for call in m.get("tool_calls") or ()],
+        [m["tool_call_id"] for m in body["messages"] if m["role"] == "tool"],
+    )
+
+
+@pytest.mark.parametrize("route", [route[0] for route in ROUTES])
+def test_an_id_whose_type_is_a_str_subclass_is_read_as_the_string_it_holds(
+    recorder: Recorder, route: str
+) -> None:
+    responses = route == "openai-responses"
+    odd = _NeverEqual("c")
+
+    def rid(value: str) -> str | None:
+        return value if responses else None
+
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[
+                ToolCall(odd, "t", {"n": 1}, result_id=rid(odd)),
+                ToolCall("c", "t", {"n": 2}, result_id=rid("c")),
+            ],
+        ),
+        ToolResultMessage(
+            [
+                ToolResult(odd, "t", {}, "1", tool_call_result_id=rid(odd)),
+                ToolResult("c", "t", {}, "2", tool_call_result_id=rid("c")),
+            ]
+        ),
+    ]
+
+    body = _send(recorder, ROUTE[route], messages)
+
+    calls, results = _call_and_result_ids(route, body)
+    assert len(set(calls)) == 2
+    assert calls[0] == "c"
+    assert results == calls
+
+
+def test_the_last_check_reads_an_id_whose_type_is_a_str_subclass_as_its_string() -> None:
+    from prism.providers.wire_ids import refuse_repeated_wire_ids
+
+    sent = [
+        {"role": "tool", "tool_call_id": _NeverEqual("c")},
+        {"role": "tool", "tool_call_id": "c"},
+    ]
+    with pytest.raises(PrismError) as raised:
+        refuse_repeated_wire_ids(sent)
+    assert raised.value.code == "duplicate_tool_call_id"
+
+
+@pytest.fixture
+def no_last_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The final body check off, so the pairing is seen on its own."""
+    import prism.providers.anthropic.maps as anthropic_maps
+    import prism.providers.mistral.maps as mistral_maps
+    import prism.providers.openai.chat_completions as chat_maps
+    import prism.providers.openai.maps as responses_maps
+
+    for module in (anthropic_maps, mistral_maps, chat_maps, responses_maps):
+        monkeypatch.setattr(module, "refuse_repeated_wire_ids", lambda sent: None)
+
+
+@pytest.mark.parametrize("route", [route[0] for route in ROUTES])
+def test_more_results_than_calls_for_an_id_are_refused_by_the_pairing(
+    recorder: Recorder, no_last_check: None, route: str
+) -> None:
+    responses = route == "openai-responses"
+
+    def rid(value: str) -> str | None:
+        return value if responses else None
+
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[
+                ToolCall("c", "t", {"n": 1}, result_id=rid("c")),
+                ToolCall("c", "t", {"n": 2}, result_id=rid("c")),
+            ],
+        ),
+        ToolResultMessage(
+            [ToolResult("c", "t", {}, str(n), tool_call_result_id=rid("c")) for n in range(3)]
+        ),
+    ]
+
+    assert _refused(recorder, ROUTE[route], messages).code == "duplicate_tool_call_id"
+
+
+def test_a_server_result_carried_past_a_paused_turn_goes_under_its_calls_wire_id(
+    recorder: Recorder, no_last_check: None
+) -> None:
+    def server(block_id: str) -> dict[str, Any]:
+        return {"type": "server_tool_use", "id": block_id, "name": "web_search", "input": {}}
+
+    def found(block_id: str) -> dict[str, Any]:
+        return {"type": "web_search_tool_result", "tool_use_id": block_id, "content": []}
+
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", additional_content={"content_blocks": [server("s"), found("s")]}),
+        UserMessage("again"),
+        # Paused: the search under way, its result in the next turn.
+        AssistantMessage("", additional_content={"content_blocks": [server("s")]}),
+        AssistantMessage(
+            "", additional_content={"content_blocks": [found("s"), server("t"), found("t")]}
+        ),
+    ]
+
+    body = _send(recorder, ROUTE["anthropic"], messages)
+
+    assert _blocks(body) == [
+        ("server_tool_use", "s"),
+        ("web_search_tool_result", "s"),
+        ("server_tool_use", "s_1"),
+        ("web_search_tool_result", "s_1"),
+        ("server_tool_use", "t"),
+        ("web_search_tool_result", "t"),
+    ]
