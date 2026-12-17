@@ -94,7 +94,8 @@ reusing an id already sent is sent as `<id>_<n>` (or `<prefix>_<16 hex>` past
 64 characters or outside `[A-Za-z0-9_-]`; on Mistral, nine letters and digits),
 and its result under the same id. On Responses the item id and the call id are
 each renamed so, and a call with no result id is sent under its own id, never
-`null`. A result pairs with the latest assistant message carrying calls; results
+`null`. A result pairs with the latest assistant message carrying calls (on
+Responses, the latest run of calls with no output between them); results
 sharing an id answer its calls there in order. When they cannot be paired one to
 one, the request is refused with `duplicate_tool_call_id` before anything is
 sent. The stored messages never change, and a request sent again inside a longer

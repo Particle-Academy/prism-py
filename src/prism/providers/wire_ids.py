@@ -17,7 +17,8 @@ which. The ids as stored are never changed; only the copy a provider is sent:
 - A Responses item id and call id are each renamed by the same rule, applied
   to its own value; a call whose call id equals its item id keeps them equal.
 - Each result is sent with its call's ids. A result pairs only with the latest
-  assistant message carrying calls; results sharing an id answer that id's
+  assistant message carrying calls (on Responses, the latest run of calls no
+  output came between); results sharing an id answer that id's
   calls there in order.
 - Pairing is ambiguous, and the request is refused before anything is sent,
   when an id has results there but not one for each of its calls, or more
@@ -204,6 +205,15 @@ def _answering_message(latest: list[_Call] | None) -> list[_Call]:
     return latest or []
 
 
+def _continues_a_run(form: WireForm) -> bool:
+    """Whether calls in a later message join the turn before them until an output ends it.
+
+    On Responses a turn is a run of function_call items no function_call_output
+    breaks, as the reference reads it; elsewhere each assistant message is a turn.
+    """
+    return form is WireForm.RESPONSES
+
+
 def _group_key(call: _Call) -> str | None:
     """The id results name a call by: a Responses call's call id, else its id."""
     return call.call_id if _is_id(call.call_id) else call.pairs_as
@@ -236,15 +246,21 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
     view = WireView(messages=list(messages))
     latest: list[_Call] | None = None
     carried: list[list[_Call]] = []
+    in_run = False
 
     for index, message in enumerate(view.messages):
         if isinstance(message, AssistantMessage):
             calls = _assistant(message, form, used, view, index, latest)
-            if calls:
+            if calls and in_run and latest is not None:
+                latest.extend(calls)
+            elif calls:
                 latest = calls
                 carried.append(calls)
+            in_run = in_run or (bool(calls) and _continues_a_run(form))
         elif isinstance(message, ToolResultMessage):
             view.messages[index] = _results(message, form, used, latest)
+            if message.tool_results:
+                in_run = False
 
     for calls in carried:
         by_id: dict[str, list[_Call]] = {}
