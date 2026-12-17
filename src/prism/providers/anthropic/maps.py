@@ -89,6 +89,10 @@ SYSTEM_IN_CONVERSATION_MODELS = frozenset(
 
 _DATED = re.compile(r"(?P<model>[a-z0-9-]+?)(?:-[0-9]{8})?", re.ASCII)
 
+#: What PHP's trim() removes by default, and nothing else: not a form feed and
+#: no Unicode space, both of which str.strip() would also remove.
+_PHP_TRIM = " \t\n\r\0\x0b"
+
 #: The beta that lets a system message in the list clear itself.
 CLEAR_AT_BETA = "mid-conversation-system-clear-at-2026-08-21"
 
@@ -97,6 +101,8 @@ def accepts_system_messages_in_conversation(model: str) -> bool:
     """Whether ``model`` takes a system message inside the message list."""
     if not isinstance(model, str):
         return False
+    # Read after PHP's trim(), as the reference and the TypeScript port read it.
+    model = model.strip(_PHP_TRIM)
     match = _DATED.fullmatch(model)
     return match is not None and (
         model in SYSTEM_IN_CONVERSATION_MODELS

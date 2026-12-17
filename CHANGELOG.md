@@ -13,6 +13,7 @@ BREAKING CHANGE: An Anthropic request whose cache breakpoints Anthropic would re
 - `prism.CacheStability` is exported.
 - Anthropic: tool output is data. A `cache_control` inside a tool-result block (`tool_result` or `*_tool_result`) is stripped from a deep copy before the wire, never counted against the four and never a refusal; the caller's stored content is not modified. The block's own mark is kept only when the cache API placed it (`cacheType` on a tool result message, `tool_result_cache_type`). Each stripped mark is a `DroppedBreakpoint` of kind and rule `tool_output`, located at its tool-result block, and logged on the `prism` logger as one warning per tool-result block with the count.
 - Anthropic: the cache-mark walk is linear in the content's size. Locations are built only for a mark that is reported, so replayed content nested deep (a tool's output among it) no longer costs time quadratic in its depth.
+- Anthropic: `accepts_system_messages_in_conversation(model)` reads the model after trimming what PHP's `trim()` removes (space, tab, newline, carriage return, NUL, vertical tab; not a form feed or any Unicode space), as the reference and the TypeScript port do. A padded allowlisted id used to answer `False` here and `True` in both of them.
 
 ## 0.12.0 — 2026-11-26
 
