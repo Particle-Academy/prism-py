@@ -16,6 +16,7 @@ from prism.providers.anthropic.maps import (
     map_tool_choice,
     map_tools,
 )
+from prism.providers.provider_tools import anthropic_provider_tools
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 
@@ -72,7 +73,9 @@ def build_request_body(
         # An EMPTY tool list collapses to None and the key vanishes. Sending
         # `tools: []` changes tool_choice defaults on some models and is
         # rejected outright by others.
-        "tools": map_tools(request.tools) or None,
+        # Provider tools first, as the reference sends them.
+        "tools": [*anthropic_provider_tools(request.provider_tools), *map_tools(request.tools)]
+        or None,
         "tool_choice": map_tool_choice(request.tool_choice),
         "thinking": _thinking(request, default_thinking_budget),
         "metadata": request.provider_option("metadata"),

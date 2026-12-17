@@ -165,6 +165,19 @@ def _json_string(value: str) -> str:
     return "".join(out)
 
 
+#: The most characters of a host-supplied value a refusal message shows.
+MESSAGE_VALUE_LIMIT = 128
+
+
+def quoted_for_message(value: Any, limit: int = MESSAGE_VALUE_LIMIT) -> str:
+    """At most ``limit`` characters of ``value``, quoted and escaped as the log line escapes them.
+
+    For a refusal that shows a value the host supplied: nothing in it can
+    break, forge or reorder the message.
+    """
+    return _json_string(str(value)[:limit])
+
+
 def tool_output_line(count: int, kind: str, tool_id: str) -> str:
     """The line written for a tool result's stripped marks.
 

@@ -36,6 +36,7 @@ from prism.providers.message_guards import (
 )
 from prism.providers.openai.response import validate_response_body
 from prism.providers.prompt_cache import openai_prompt_cache
+from prism.providers.provider_tools import refuse_provider_tools
 from prism.providers.support import data_uri
 from prism.providers.wire_ids import WireForm, unique_wire_ids
 from prism.structured.request import StructuredRequest
@@ -76,6 +77,7 @@ __all__ = [
 
 def build_chat_request_body(request: Request) -> dict[str, Any]:
     """``RequestPayloadMap::chatText``: every key through the not-null filter."""
+    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
     return where_not_null(
         {
             "model": request.model,
@@ -97,8 +99,9 @@ def build_chat_structured_body(request: StructuredRequest) -> dict[str, Any]:
     JSON mode, never a schema: the reference's chat-completions sender asks for
     ``json_object`` and carries the schema in a system message (see
     :func:`with_json_instruction`, which the caller applies first). Tools are not
-    sent, so a structured call cannot stop on a tool call it was never offered.
+    before anything is sent.
     """
+    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
     return {
         "model": request.model,
         "messages": map_chat_messages(request.messages, request.system_prompts),
@@ -121,6 +124,7 @@ def build_chat_stream_body(request: Request) -> dict[str, Any]:
     No ``stream_options``: the reference does not ask for usage, so a server
     that reports it unasked is read, and one that does not leaves usage unknown.
     """
+    refuse_provider_tools(request.provider_tools, "OpenAI chat completions")
     return {
         "stream": True,
         "model": request.model,
