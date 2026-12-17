@@ -130,13 +130,22 @@ class Request:
         are unchanged by it.
         """
         self.__dict__["_cache_mark_hook"] = hook
-        # The call starts here: its first read of the messages is its only one.
+        self.__dict__["_cache_marks_reported"] = False
+        self.__dict__["_cache_marks_held"] = None
+        self.__dict__["_cache_marks_delivered"] = []
+        return self
+
+    def _begin_send(self) -> None:
+        """A provider starts sending this request: its messages are read afresh.
+
+        The send's first read is its only one (the body, the report and any
+        later read in the send share it), and the hook hears this send's marks.
+        """
         self.__dict__["_call_started"] = True
         self.__dict__.pop("_call_read", None)
         self.__dict__["_cache_marks_reported"] = False
         self.__dict__["_cache_marks_held"] = None
         self.__dict__["_cache_marks_delivered"] = []
-        return self
 
     def hold_cache_mark_report(self) -> bool:
         """Hold this request's report until ``report_held_cache_marks``.

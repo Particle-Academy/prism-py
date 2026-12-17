@@ -7,7 +7,8 @@ unsupported capability is a named error rather than a missing attribute.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import functools
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from prism.cache_marks import DroppedBreakpoint, StrippedToolOutputMark, log_dropped_cache_marks
@@ -19,9 +20,49 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 __all__ = ["Provider"]
 
+#: The capabilities that send a request's messages: each call is one send.
+_SENDS = ("text", "stream", "structured")
+
+
+def _one_send(method: Callable[..., Any]) -> Callable[..., Any]:
+    """``method`` with each outermost call starting a new send of its request.
+
+    A request's messages are read once per send: the body, the dropped-marks
+    report and every later read in the send share that read, and the next
+    send reads (and strips) them again. A send made from inside another one
+    (a capability built on another) stays part of it.
+    """
+
+    @functools.wraps(method)
+    def sending(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
+        state = getattr(request, "__dict__", None)
+        if not isinstance(state, dict):
+            return method(self, request, *args, **kwargs)
+        depth = state.get("_send_depth", 0)
+        if depth == 0:
+            begin = getattr(request, "_begin_send", None)
+            if callable(begin):
+                begin()
+        state["_send_depth"] = depth + 1
+        try:
+            return method(self, request, *args, **kwargs)
+        finally:
+            state["_send_depth"] = depth
+
+    sending.__dict__["_prism_one_send"] = True
+    return sending
+
 
 class Provider:
     """Base class for every provider."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # Every provider, a later one included, starts a send the same way.
+        for name in _SENDS:
+            method = cls.__dict__.get(name)
+            if callable(method) and not getattr(method, "_prism_one_send", False):
+                setattr(cls, name, _one_send(method))
 
     def accepts_system_messages_in_conversation(self, model: str) -> bool:
         """Whether a system message may be placed inside the message list for ``model``.

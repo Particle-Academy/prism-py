@@ -121,10 +121,12 @@ In tool output the key is a mark in any ASCII case (`Cache_Control`,
 key with any other character is data. A replayed block is a tool result when it
 holds a top-level `tool_use_id`, or its type is `tool_result` or ends in
 `_tool_result`, so a stored block cannot carry a mark through by naming its type
-something new; any other replayed block loses only its own `cache_control`, and
-the input of a `tool_use`, `server_tool_use` or `mcp_tool_use` is sent as
-stored. Each tool result's output is read once per call: the body and the
-report are built from that one read.
+something new. A tool call (`tool_use`, or a type ending in `_use` such as
+`server_tool_use` and `mcp_tool_use`) is never a tool result, even with a
+`tool_use_id`: its input is sent as stored. Any other replayed block loses only
+its own `cache_control`. Each tool result's output is read once per send: the
+body and the report are built from that one read, and sending the same request
+again reads, strips and reports it again.
 Replayed stored content whose block or item `type` is not one plain lower-case
 name, or that holds a key with a non-ASCII code point or keys a case-insensitive decoder could read differently, is
 refused with `unreplayable_stored_content`, so whether a block is tool output
