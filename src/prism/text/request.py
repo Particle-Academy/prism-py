@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, overload
 
 from prism._php import data_get
 from prism.cache_marks import DroppedBreakpoint, without_tool_output_marks
@@ -13,6 +13,45 @@ from prism.tool import Tool
 from prism.value_objects import Message, ProviderTool, SystemMessage
 
 __all__ = ["Request"]
+
+
+class _Messages:
+    """A request's messages: stored as a tuple copy, read without tool output marks.
+
+    Tool output is data on every provider (G-391.2): each tool result's
+    ``cache_control`` marks are taken out where every provider reads the
+    messages, so one registered later reads them without too.
+
+    Stored as a tuple, a copy: the caller's list cannot change the request
+    after it is set, and the request's own cannot be appended to. Stripped on
+    every read, never once at set time: the tool output inside the tuple is
+    still an object the caller (or anyone handed a message) may hold, and a
+    mark written into it after the build must not reach the wire.
+    """
+
+    @overload
+    def __get__(self, request: None, owner: type) -> tuple[Message, ...]: ...
+
+    @overload
+    def __get__(self, request: Request, owner: type | None = None) -> tuple[Message, ...]: ...
+
+    def __get__(self, request: Request | None, owner: type | None = None) -> tuple[Message, ...]:
+        if request is None:
+            # The dataclass default: no messages.
+            return ()
+        return _Messages.read(request)[0]
+
+    def __set__(self, request: Request, value: Sequence[Message]) -> None:
+        stored: Any = tuple(value) if isinstance(value, (list, tuple)) else value
+        request.__dict__["_messages"] = stored
+
+    @staticmethod
+    def read(request: Request) -> tuple[tuple[Message, ...], list[DroppedBreakpoint]]:
+        stored: Any = request.__dict__.get("_messages", ())
+        if not isinstance(stored, tuple):
+            return stored, []
+        stripped, dropped = without_tool_output_marks(stored)
+        return tuple(stripped), dropped
 
 
 @dataclass
@@ -28,8 +67,8 @@ class Request:
     provider_key: str | None = None
     system_prompts: list[SystemMessage] = field(default_factory=list)
     prompt: str | None = None
-    #: Held as a tuple: see __setattr__.
-    messages: Sequence[Message] = field(default_factory=tuple)
+    #: Held as a tuple copy, read without tool output marks: see _Messages.
+    messages: _Messages = _Messages()
     max_steps: int = 1
     max_tokens: int | None = None
     temperature: float | None = None
@@ -42,24 +81,9 @@ class Request:
     provider_tools: list[ProviderTool] = field(default_factory=list)
     reasoning_enabled: bool | None = None
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        # Tool output is data on every provider (G-391.2): whenever the
-        # messages are set (built, replaced, added to), each tool result's
-        # cache marks are taken out, so every provider reads them without,
-        # including one added later. What went is kept for the report.
-        # Held as a tuple, a copy: the caller's list cannot change this request
-        # after it is set, and the request's own cannot be appended to, so a
-        # message reaches it only through a set, which strips.
-        if name == "messages" and isinstance(value, (list, tuple)):
-            stripped, dropped = without_tool_output_marks(value)
-            object.__setattr__(self, "_dropped_cache_marks", dropped)
-            value = tuple(stripped)
-        object.__setattr__(self, name, value)
-
     def dropped_cache_marks(self) -> list[DroppedBreakpoint]:
         """The marks taken out of this request's tool output, as ``tool_output`` drops."""
-        dropped: list[DroppedBreakpoint] = getattr(self, "_dropped_cache_marks", [])
-        return list(dropped)
+        return _Messages.read(self)[1]
 
     def provider_option(self, path: str | None = None, default: Any = None) -> Any:
         """Read a provider option by dotted path, or the whole mapping."""

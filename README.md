@@ -91,8 +91,9 @@ Anthropic cache marks are settled on the finished request: at most four, longer
 TTLs first, and the automatic mark and then derived marks (`with_cache_hint`)
 dropped to fit; your own `cacheType` marks never are, and a request they alone
 break raises `cache_breakpoint_conflict` before HTTP. **Tool output is data, on
-every provider:** a `cache_control` anywhere in a tool result is stripped where
-a request's messages are set, before any provider maps them, so Chat
+every provider:** a `cache_control` anywhere in a tool result is stripped each
+time a request's messages are read, before any provider maps them (so a mark
+written into tool output after the request was built goes too), so Chat
 Completions, Mistral and every gateway speaking their format (OpenRouter,
 Requesty, any `configure_providers()` entry), which send a tool's result as
 returned, never pass one on; on Anthropic one inside a replayed tool-result
