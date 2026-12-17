@@ -1603,7 +1603,7 @@ def test_a_cache_control_inside_a_replayed_tool_use_input_is_sent_as_it_is(
 # prism-parity: the structural key set, the positions each language checks, and
 # the vectors, so the three cannot drift apart.
 _KEYS_FIXTURE = Path(__file__).parent / "fixtures" / "stored-content-keys.json"
-_KEYS_SHA256 = "5430d4b6288adb56917af4ee0795ad153f9cea67bd2da9e13344ab1bd160c0e5"
+_KEYS_SHA256 = "93945290ea2a19ccb8809354808a4e4608a9dee92f226dcb7d6e4ce17e104205"
 
 
 def _keys_fixture() -> dict[str, Any]:
