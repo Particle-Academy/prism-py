@@ -1573,3 +1573,27 @@ def test_the_callers_own_mark_on_a_replayed_reply_is_kept(recorder: Recorder) ->
     assert assistant["content"] == [
         {"type": "text", "text": "t", "cache_control": {"type": "ephemeral"}}
     ]
+
+
+def test_a_cache_control_inside_a_replayed_tool_use_input_is_sent_as_it_is(
+    recorder: Recorder,
+) -> None:
+    # Tool input is data: only a block's own mark goes, never one inside it.
+    tool_input = {"cache_control": {"type": "ephemeral"}, "q": 1}
+    _replay(
+        recorder,
+        [
+            {
+                "type": "server_tool_use",
+                "id": "srvtoolu_1",
+                "name": "web_search",
+                "input": tool_input,
+            },
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+        ],
+    )
+
+    body = recorder.requests[0].body
+    assert body is not None
+    blocks = json.loads(body.decode("utf-8"))["messages"][1]["content"]
+    assert json.dumps(blocks[0]["input"]) == json.dumps(tool_input)
