@@ -17,14 +17,16 @@ import logging
 import math
 import re
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
     "MAX_TOOL_OUTPUT_DEPTH",
     "MAX_TOOL_OUTPUT_VALUES",
+    "CacheMarkHook",
     "DroppedBreakpoint",
+    "DroppedCacheMark",
     "StrippedToolOutputMark",
     "log_dropped_cache_marks",
     "log_tool_output_marks",
@@ -48,6 +50,19 @@ class DroppedBreakpoint:
     location: str
     #: ``last_block_ttl``, ``ttl_order`` or ``breakpoint_limit``.
     rule: str
+    #: Which request of the call it was dropped from: 0 for the first, then
+    #: one more for each later request. Always 0 here: this core makes one
+    #: request per call and runs no tools.
+    step: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """The shared shape: ``{origin, location, reason, step}``."""
+        return {
+            "origin": self.kind,
+            "location": self.location,
+            "reason": self.rule,
+            "step": self.step,
+        }
 
 
 @dataclass(frozen=True)
@@ -65,6 +80,28 @@ class StrippedToolOutputMark:
     id: str
     kind: str = "tool_output"
     rule: str = "tool_output"
+    #: Which request of the call it was stripped from (see
+    #: ``DroppedBreakpoint.step``); always 0 here.
+    step: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """The shared shape: ``{origin, reason, type, id, step}``."""
+        return {
+            "origin": self.kind,
+            "reason": self.rule,
+            "type": self.type,
+            "id": self.id,
+            "step": self.step,
+        }
+
+
+#: A mark a request dropped, and why.
+DroppedCacheMark = DroppedBreakpoint | StrippedToolOutputMark
+
+#: Hears what a request dropped, once per request with drops, before it is
+#: sent; never with an empty list. One that raises stops the request: nothing
+#: is sent, and the caller gets the exception as raised.
+CacheMarkHook = Callable[[list[DroppedCacheMark]], None]
 
 
 # Spelled as code points: the characters themselves end a line, or read as a

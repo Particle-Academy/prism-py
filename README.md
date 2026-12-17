@@ -128,10 +128,23 @@ logs:
 The type and id are JSON strings with `"` and the backslash escaped, and C0,
 DEL, C1, U+061C, U+2028/2029, the bidi controls and U+FEFF written as
 `\uXXXX` (a tab too: no short forms), so an id cannot break, forge or
-visually reorder the line. `Request.dropped_cache_marks()` lists every
-stripped mark for every read; only the line is once per tool result. A dropped
+visually reorder the line. A dropped
 breakpoint is a warning naming its kind, location and rule, with a `count`.
 Attach a handler there to count them.
+
+To hear them in code, pass `.with_on_cache_marks_dropped(hook)` to `Prism.text()`
+or `Prism.structured()`. The hook is called once per request with drops, before
+it is sent, with all of that request's marks (on Anthropic, its tool output and
+its breakpoint budget drops together), and never with an empty list. A hook
+that raises stops the request: nothing is sent, and the exception reaches the
+caller unchanged. Each mark's `to_dict()` is `{origin, reason, type, id, step}`
+for tool output and `{origin, location, reason, step}` for a breakpoint. `step`
+is always 0, because this core does not run the tool loop (see "Not in this
+port" above): each call is one request, and a caller running its own loop hears
+each call reported separately. `Request.dropped_cache_marks()` returns
+everything the call reported, breakpoint drops included; before anything is
+reported, the marks stripped from tool output. The log lines are the same with
+a hook as without: once per tool result.
 
 Not every capability reaches every provider, because not every provider has one.
 `images`, `moderation`, `text_to_speech`, `files` and `batch` are OpenAI-only

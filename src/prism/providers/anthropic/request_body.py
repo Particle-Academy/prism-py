@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from prism._php import is_truthy, where_not_null
+from prism.cache_marks import StrippedToolOutputMark
 from prism.errors import ErrorCode, PrismError
 from prism.providers.anthropic.cache import settle_breakpoints
 from prism.providers.anthropic.maps import (
@@ -46,6 +47,11 @@ def build_request_body(
     prompts never enter ``messages`` at all.
     """
     effort = request.provider_option("effort")
+    # The request's tool output drops, its replayed tool output's and the
+    # budget's below are ONE report, made once the body is settled and before
+    # anything is sent.
+    held = request.hold_cache_mark_report()
+    replayed: list[StrippedToolOutputMark] = []
 
     body: dict[str, Any] = {
         "model": request.model,
@@ -53,6 +59,7 @@ def build_request_body(
             request.messages,
             system_in_conversation=accepts_system_messages_in_conversation(request.model),
             tool_result_cache_type=request.provider_option("tool_result_cache_type"),
+            dropped=replayed,
         ),
         "max_tokens": request.max_tokens if request.max_tokens is not None else DEFAULT_MAX_TOKENS,
     }
@@ -84,7 +91,9 @@ def build_request_body(
 
     # Every route to a mark has run; the limit of four, the lifetime order and
     # the last-block rule are settled on the body as it will be sent.
-    settle_breakpoints(body)
+    settled = settle_breakpoints(body)
+    if held:
+        request.report_held_cache_marks([*replayed, *settled])
 
     return body
 

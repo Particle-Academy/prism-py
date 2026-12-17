@@ -8,7 +8,7 @@ from typing import Any
 
 from prism import canonical
 from prism._php import data_get, where_not_null
-from prism.cache_marks import report_once, without_cache_marks
+from prism.cache_marks import StrippedToolOutputMark, report_once, without_cache_marks
 from prism.enums import CacheStability, FinishReason, ToolChoice
 from prism.errors import ErrorCode, PrismError
 from prism.providers.anthropic.cache import (
@@ -185,6 +185,7 @@ def map_messages(
     *,
     system_in_conversation: bool = False,
     tool_result_cache_type: Any = None,
+    dropped: list[StrippedToolOutputMark] | None = None,
 ) -> list[dict[str, Any]]:
     """Map messages onto Anthropic's ``messages`` array.
 
@@ -215,6 +216,9 @@ def map_messages(
     stability walk (a volatile one ends the stable prefix) without a mark ever
     being placed on it. Its ``clearAt`` provider option, ``next_user_message``
     only, is sent as ``clear_at``.
+
+    The marks stripped from replayed server and MCP tool results are appended
+    to ``dropped`` when it is given, one per mark, for the request's report.
 
     :raises PrismError: ``unknown_message_type``, ``misplaced_system_message``,
         ``invalid_cache_control``, ``unsupported_provider_action``,
@@ -264,7 +268,7 @@ def map_messages(
                 }
             )
         elif isinstance(message, AssistantMessage):
-            _append_assistant(message, items, mark)
+            _append_assistant(message, items, mark, dropped)
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items, mark)
         else:
@@ -413,7 +417,9 @@ def _without_own_marks(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     ]
 
 
-def _replayed_tool_output_without_marks(blocks: list[dict[str, Any]], owner: Any) -> None:
+def _replayed_tool_output_without_marks(
+    blocks: list[dict[str, Any]], owner: Any, dropped: list[StrippedToolOutputMark] | None = None
+) -> None:
     """Server and MCP tool results replayed from a stored turn are tool output too.
 
     Every ``cache_control`` in them goes, the block's own one included (it
@@ -428,13 +434,11 @@ def _replayed_tool_output_without_marks(blocks: list[dict[str, Any]], owner: Any
             continue
         removed = [0]
         blocks[index] = without_cache_marks(block, removed)
-        tool_id = block.get("tool_use_id")
-        report_once(
-            owner,
-            str(block.get("type")),
-            _scalar_text(tool_id),
-            removed[0],
-        )
+        kind = str(block.get("type"))
+        tool_id = _scalar_text(block.get("tool_use_id"))
+        report_once(owner, kind, tool_id, removed[0])
+        if dropped is not None:
+            dropped.extend(StrippedToolOutputMark(kind, tool_id) for _ in range(removed[0]))
 
 
 def _scalar_text(value: Any) -> str:
@@ -447,7 +451,10 @@ def _scalar_text(value: Any) -> str:
 
 
 def _append_assistant(
-    message: AssistantMessage, items: list[dict[str, Any]], mark: Mapping[str, Any] | None = None
+    message: AssistantMessage,
+    items: list[dict[str, Any]],
+    mark: Mapping[str, Any] | None = None,
+    dropped: list[StrippedToolOutputMark] | None = None,
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
@@ -458,7 +465,7 @@ def _append_assistant(
         refuse_ambiguous_stored_content(content_blocks)
         refuse_role_keys(content_blocks)
         content_blocks = _without_own_marks(content_blocks)
-        _replayed_tool_output_without_marks(content_blocks, message)
+        _replayed_tool_output_without_marks(content_blocks, message, dropped)
         if content_blocks:
             items.append({"role": "assistant", "content": with_cache_control(content_blocks, mark)})
         return

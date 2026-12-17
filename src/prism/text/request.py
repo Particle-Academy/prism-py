@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any, overload
 
 from prism._php import data_get
-from prism.cache_marks import StrippedToolOutputMark, without_tool_output_marks
+from prism.cache_marks import (
+    CacheMarkHook,
+    DroppedCacheMark,
+    StrippedToolOutputMark,
+    without_tool_output_marks,
+)
 from prism.enums import ToolChoice
 from prism.tool import Tool
 from prism.value_objects import Message, ProviderTool, SystemMessage
@@ -43,7 +48,15 @@ class _Messages:
         if request is None:
             # The dataclass default: no messages.
             return ()
-        return _Messages.read(request, report=True)[0]
+        messages, dropped = _Messages.read(request, report=True)
+        state = request.__dict__
+        if state.get("_cache_mark_hook") is not None and not state.get("_cache_marks_reported"):
+            state["_cache_marks_reported"] = True
+            if state.get("_cache_marks_held") is not None:
+                state["_cache_marks_held"] = list(dropped)
+            else:
+                request._deliver_cache_marks(list(dropped))
+        return messages
 
     def __set__(self, request: Request, value: Iterable[Message]) -> None:
         request.__dict__["_messages"] = tuple(value)
@@ -84,12 +97,60 @@ class Request:
     provider_tools: list[ProviderTool] = field(default_factory=list)
     reasoning_enabled: bool | None = None
 
-    def dropped_cache_marks(self) -> list[StrippedToolOutputMark]:
-        """The marks taken out of this request's tool output, one per mark.
+    def dropped_cache_marks(self) -> list[DroppedCacheMark]:
+        """Every mark this request's call reported, a breakpoint budget's drops included.
 
-        Reading them logs nothing; reading ``messages`` does, once per tool result.
+        Complete on every read, in step order. Before anything is reported (no
+        hook, or not sent yet), the marks reading ``messages`` takes out of tool
+        output, one per mark. Reading them reports and logs nothing; reading
+        ``messages`` logs, once per tool result.
         """
-        return _Messages.read(self)[1]
+        if self.__dict__.get("_cache_marks_reported"):
+            return list(self.__dict__.get("_cache_marks_delivered", ()))
+        return list(_Messages.read(self)[1])
+
+    def report_cache_marks_to(self, hook: CacheMarkHook | None) -> Request:
+        """Report what this request drops to ``hook``, once, before it is sent.
+
+        Called with every mark of the request (its tool output's and its
+        breakpoint budget's) in one list, each carrying its ``step``; never
+        with an empty list. A hook that raises stops the request: nothing is
+        sent, and the exception reaches the caller as raised. The log lines
+        are unchanged by it.
+        """
+        self.__dict__["_cache_mark_hook"] = hook
+        self.__dict__["_cache_marks_reported"] = False
+        self.__dict__["_cache_marks_held"] = None
+        self.__dict__["_cache_marks_delivered"] = []
+        return self
+
+    def hold_cache_mark_report(self) -> bool:
+        """Hold this request's report until ``report_held_cache_marks``.
+
+        So a provider whose body adds drops of its own (a breakpoint budget)
+        reports the request's marks in ONE call. False, holding nothing, when
+        no hook is set or the request has already reported.
+        """
+        if self.__dict__.get("_cache_mark_hook") is None or self.__dict__.get(
+            "_cache_marks_reported"
+        ):
+            return False
+        self.__dict__["_cache_marks_held"] = []
+        return True
+
+    def report_held_cache_marks(self, more: Iterable[DroppedCacheMark]) -> None:
+        """Report what was held, with ``more`` after it, in one call."""
+        marks = [*(self.__dict__.get("_cache_marks_held") or ()), *more]
+        self.__dict__["_cache_marks_held"] = None
+        self.__dict__["_cache_marks_reported"] = True
+        self._deliver_cache_marks(marks)
+
+    def _deliver_cache_marks(self, marks: list[DroppedCacheMark]) -> None:
+        delivered: list[DroppedCacheMark] = self.__dict__.setdefault("_cache_marks_delivered", [])
+        delivered.extend(marks)
+        hook = self.__dict__.get("_cache_mark_hook")
+        if marks and hook is not None:
+            hook(list(marks))
 
     def provider_option(self, path: str | None = None, default: Any = None) -> Any:
         """Read a provider option by dotted path, or the whole mapping."""
