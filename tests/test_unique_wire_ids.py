@@ -582,3 +582,48 @@ def test_ids_already_unique_are_sent_unchanged(
     again = _send(recorder, route, _messages(rewired, responses=responses))
 
     assert canonical.encode(again) == canonical.encode(first)
+
+
+def test_a_responses_call_id_is_renamed_before_its_item_id(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", tool_calls=[ToolCall("p", "weather", {"at": 1}, result_id="p")]),
+        ToolResultMessage([ToolResult("p", "weather", {}, "one", tool_call_result_id="p")]),
+        AssistantMessage("", tool_calls=[ToolCall("p", "weather", {"at": 2}, result_id="p_1")]),
+        ToolResultMessage([ToolResult("p", "weather", {}, "two", tool_call_result_id="p_1")]),
+    ]
+    sent = _sent(_send(recorder, ROUTE["openai-responses"], messages), "openai-responses")
+
+    assert sent == [
+        ("call", "p", "p"),
+        ("result", "p", "one"),
+        ("call", "p_2", "p_1"),
+        ("result", "p_1", "two"),
+    ]
+
+
+def test_a_server_result_after_a_paused_turn_answers_its_renamed_call(
+    recorder: Recorder,
+) -> None:
+    def search(query: str) -> dict[str, Any]:
+        return {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"q": query}}
+
+    found = {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("a", additional_content={"content_blocks": [search("a"), found]}),
+        UserMessage("again"),
+        AssistantMessage("", additional_content={"content_blocks": [search("b")]}),
+        AssistantMessage(
+            "b", additional_content={"content_blocks": [found, {"type": "text", "text": "b"}]}
+        ),
+    ]
+    body = _send(recorder, ROUTE["anthropic"], messages)
+    ids = [
+        block.get("id") or block.get("tool_use_id")
+        for turn in body["messages"]
+        for block in turn["content"]
+        if isinstance(block, dict) and block.get("type") != "text"
+    ]
+
+    assert ids == ["s1", "s1", "s1_1", "s1_1"]
