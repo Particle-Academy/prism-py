@@ -627,3 +627,124 @@ def test_a_server_result_after_a_paused_turn_answers_its_renamed_call(
     ]
 
     assert ids == ["s1", "s1", "s1_1", "s1_1"]
+
+
+# ---------------------------------------------------------------------------
+# Responses: consecutive calls with no output between them are one turn
+# ---------------------------------------------------------------------------
+
+
+def _call(call_id: str, at: int) -> AssistantMessage:
+    return AssistantMessage(
+        "", tool_calls=[ToolCall(call_id, "weather", {"at": at}, result_id=call_id)]
+    )
+
+
+def _answers(*ids: str) -> ToolResultMessage:
+    return ToolResultMessage(
+        [
+            ToolResult(each, "weather", {}, f"r{at}", tool_call_result_id=each)
+            for at, each in enumerate(ids)
+        ]
+    )
+
+
+def test_responses_calls_with_no_output_between_them_are_answered_as_one_turn(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        _call("c1", 0),
+        _call("c2", 1),
+        _answers("c1", "c2"),
+    ]
+    sent = _sent(_send(recorder, ROUTE["openai-responses"], messages), "openai-responses")
+
+    assert sent == [
+        ("call", "c1", "c1"),
+        ("call", "c2", "c2"),
+        ("result", "c1", "r0"),
+        ("result", "c2", "r1"),
+    ]
+
+
+def test_responses_same_id_calls_in_one_run_are_answered_in_order(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        _call("c1", 0),
+        _call("c1", 1),
+        _answers("c1", "c1"),
+    ]
+    sent = _sent(_send(recorder, ROUTE["openai-responses"], messages), "openai-responses")
+
+    assert sent == [
+        ("call", "c1", "c1"),
+        ("call", "c1_1", "c1_1"),
+        ("result", "c1", "r0"),
+        ("result", "c1_1", "r1"),
+    ]
+
+
+def test_responses_a_run_with_fewer_results_than_same_id_calls_is_refused(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [UserMessage("q"), _call("c1", 0), _call("c1", 1), _answers("c1")]
+    error = _refused(recorder, ROUTE["openai-responses"], messages)
+
+    assert error.code == "duplicate_tool_call_id"
+
+
+def test_responses_an_output_ends_the_run(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        _call("c1", 0),
+        _answers("c1"),
+        _call("c2", 1),
+        _answers("c2", "c1"),
+    ]
+    error = _refused(recorder, ROUTE["openai-responses"], messages)
+
+    assert error.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route", ["anthropic", "openai-chat", "mistral"])
+def test_other_maps_answer_only_the_latest_message(recorder: Recorder, route: str) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", tool_calls=[ToolCall("c1", "weather", {"at": 0})]),
+        AssistantMessage("", tool_calls=[ToolCall("c2", "weather", {"at": 1})]),
+        ToolResultMessage(
+            [ToolResult("c1", "weather", {}, "r0"), ToolResult("c2", "weather", {}, "r1")]
+        ),
+    ]
+    error = _refused(recorder, ROUTE[route], messages)
+
+    assert error.code == "duplicate_tool_call_id"
+
+
+def test_a_stored_responses_item_whose_id_is_its_call_id_keeps_them_equal_when_renamed(
+    recorder: Recorder,
+) -> None:
+    def turn(at: int) -> AssistantMessage:
+        item = {
+            "type": "function_call",
+            "id": "x",
+            "call_id": "x",
+            "name": "weather",
+            "arguments": '{"at":' + str(at) + "}",
+        }
+        return AssistantMessage(
+            "",
+            tool_calls=[ToolCall("x", "weather", {"at": at}, result_id="x")],
+            additional_content={"output_items": [item]},
+        )
+
+    messages: list[Message] = [UserMessage("q"), turn(0), _answers("x"), turn(1), _answers("x")]
+    sent = _sent(_send(recorder, ROUTE["openai-responses"], messages), "openai-responses")
+
+    assert sent == [
+        ("call", "x", "x"),
+        ("result", "x", "r0"),
+        ("call", "x_1", "x_1"),
+        ("result", "x_1", "r0"),
+    ]
