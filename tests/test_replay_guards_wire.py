@@ -527,11 +527,15 @@ def test_openai_a_stored_function_call_whose_ids_cannot_be_sent_is_refused(
 def test_openai_a_stored_function_call_with_no_call_id_goes_out_under_its_item_id(
     call_id: Any,
 ) -> None:
-    item: dict[str, Any] = {"type": "function_call", "id": "fc_1", "name": "f", "arguments": "{}"}
+    item: dict[str, Any] = {"type": "function_call", "id": "fc_0", "name": "f", "arguments": "{}"}
     if call_id != "absent":
         item["call_id"] = call_id
+    # A result answers the stored item by its call id, its item id here:
+    # stored content carries no call of its own that nothing answers.
     messages = _turn(
-        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+        [_call("fc_1", result_id="call_1")],
+        [_result("fc_1", "call_1"), _result("x", "fc_0", content="stored")],
+        {"output_items": [item]},
     )
     outcome = send("openai", messages)
     assert outcome.body is not None, outcome.refused
@@ -540,12 +544,13 @@ def test_openai_a_stored_function_call_with_no_call_id_goes_out_under_its_item_i
         for i in outcome.body["input"]
         if str(i.get("type", "")).startswith("function_call")
     ]
-    # The stored item does not hold the call (other arguments): it is sent as
-    # stored under its item id, and the call after it under an id of its own.
+    # The stored item does not hold the call: it is sent as stored under its
+    # item id, and the call after it under ids of its own.
     assert sent == [
-        ("function_call", "fc_1", "fc_1"),
-        ("function_call", "fc_1_1", "call_1"),
+        ("function_call", "fc_0", "fc_0"),
+        ("function_call", "fc_1", "call_1"),
         ("function_call_output", None, "call_1"),
+        ("function_call_output", None, "fc_0"),
     ]
 
 
@@ -640,7 +645,7 @@ def test_anthropic_a_stored_malformed_tool_use_nothing_answers_is_refused() -> N
         "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
     }
     messages = [UserMessage("q"), AssistantMessage("", [], stored), UserMessage("x")]
-    _refused(send("anthropic", messages), "malformed_tool_call_arguments")
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
 
 
 def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input() -> None:
@@ -671,7 +676,7 @@ def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() ->
         AssistantMessage("", [], {"output_items": [item]}),
         UserMessage("x"),
     ]
-    _refused(send("openai", messages), "malformed_tool_call_arguments")
+    _refused(send("openai", messages), "unreplayable_stored_content")
 
 
 # ---------------------------------------------------------------------------

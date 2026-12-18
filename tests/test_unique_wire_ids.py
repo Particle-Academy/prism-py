@@ -1840,7 +1840,13 @@ def test_a_later_call_is_answered_before_an_earlier_stored_item_holding_none(
         AssistantMessage("", [ToolCall("fc_b", "f", {"q": 1})], {"output_items": [decoy]}),
         AssistantMessage("", [ToolCall("c", "f", {"q": 2})]),
         ToolResultMessage(
-            [ToolResult("fc_b", "f", {}, "first"), ToolResult("c", "f", {"q": 2}, "second")]
+            [
+                ToolResult("fc_b", "f", {}, "first"),
+                ToolResult("c", "f", {"q": 2}, "second"),
+                # The stored item, answered by its call id: stored content
+                # carries no call of its own that nothing answers.
+                ToolResult("ghost", "f", {}, "third", tool_call_result_id="call_a"),
+            ]
         ),
         UserMessage("again"),
     ]
@@ -1848,6 +1854,7 @@ def test_a_later_call_is_answered_before_an_earlier_stored_item_holding_none(
     by_args = {item["arguments"]: item["call_id"] for item in _function_calls(body)}
     assert _outputs(body)["second"] == by_args['{"q":2}']
     assert _outputs(body)["second"] != "call_a"
+    assert _outputs(body)["third"] == "call_a"
 
 
 def test_a_result_naming_another_call_of_a_shared_call_id_is_refused(recorder: Recorder) -> None:

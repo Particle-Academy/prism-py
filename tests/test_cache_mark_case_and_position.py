@@ -198,6 +198,19 @@ def test_a_replayed_output_item_with_the_mark_key_in_another_case_is_refused(
 # -- L2: a replayed tool result is known by its position ----------------------
 
 
+def _answers(blocks: list[Any]) -> list[ToolResultMessage]:
+    """A result for each stored client call: stored content carries no call of
+    its own that nothing answers."""
+    results = [
+        ToolResult(block["id"], str(block.get("name", "")), {}, "ok")
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and isinstance(block.get("id"), str)
+    ]
+    return [ToolResultMessage(results)] if results else []
+
+
 def _replayed(recorder: Recorder, blocks: list[Any], hook: Any = None) -> Any:
     recorder.reply = ANTHROPIC_OK
     recorder.requests.clear()
@@ -205,7 +218,11 @@ def _replayed(recorder: Recorder, blocks: list[Any], hook: Any = None) -> Any:
         Prism.text()
         .using("anthropic", "claude-sonnet-5-5")
         .with_messages(
-            [UserMessage("q"), AssistantMessage("a", additional_content={"content_blocks": blocks})]
+            [
+                UserMessage("q"),
+                AssistantMessage("a", additional_content={"content_blocks": blocks}),
+                *_answers(blocks),
+            ]
         )
     )
     if hook is not None:

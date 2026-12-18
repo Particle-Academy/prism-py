@@ -344,8 +344,9 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
     """The messages with every call and result under its wire id.
 
     :raises PrismError: ``duplicate_tool_call_id`` when which call a result
-        answers is ambiguous, or a result is sent under an id already used.
-        Names no ids.
+        answers is ambiguous, or a result is sent under an id already used;
+        ``unreplayable_stored_content`` when stored content carries a call no
+        tool call of its message holds and no result answers. Names no ids.
     """
     used = _Used(_CANDIDATES[form])
     view = WireView(messages=list(messages))
@@ -375,6 +376,11 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
                 by_id.setdefault(key, []).append(call)
         for same in by_id.values():
             _refuse_ambiguous(same)
+        # Stored content carries no call of its own: a stored call no tool
+        # call of its message holds must be answered by a result, or the
+        # request would hand the model a call nobody made.
+        if any(call.holds_no_call and not call.server and not call.answered for call in calls):
+            raise PrismError.unreplayable_stored_content()
 
     return view
 
@@ -766,10 +772,12 @@ def _stored_blocks(
     shared = {call.pairs_as for call in in_order if _is_id(call.pairs_as)}
     for p, _block in blocks:
         entry = by_position[p]
-        if p not in held and not entry.server and entry.pairs_as in shared:
-            # A client block holding no call, with the id of a call of its
-            # message: it takes no result.
-            entry.holds_no_call = entry.takes_no_result = True
+        if p not in held and not entry.server:
+            entry.holds_no_call = True
+            if entry.pairs_as in shared:
+                # A client block holding no call, with the id of a call of its
+                # message: it takes no result.
+                entry.takes_no_result = True
     calls = in_order + [by_position[p] for p, _block in blocks if p not in held]
 
     answering = _Answering(calls) if calls else _answering_message(latest)

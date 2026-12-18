@@ -1254,9 +1254,23 @@ def _replay(recorder: Recorder, blocks: list[Any], key: str = "content_blocks") 
         [
             UserMessage("q"),
             AssistantMessage("found", additional_content={key: blocks}),
+            *_answers(blocks),
             UserMessage("n"),
         ]
     ).as_text()
+
+
+def _answers(blocks: list[Any]) -> list[ToolResultMessage]:
+    """A result for each stored client call: stored content carries no call of
+    its own that nothing answers."""
+    results = [
+        ToolResult(block["id"], str(block.get("name", "")), {}, "ok")
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and isinstance(block.get("id"), str)
+    ]
+    return [ToolResultMessage(results)] if results else []
 
 
 def _assert_unreplayable(recorder: Recorder, refused: pytest.ExceptionInfo[PrismError]) -> None:
