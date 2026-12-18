@@ -928,3 +928,108 @@ def test_replayable_a_result_does_not_reach_past_a_nearer_turn_sharing_its_id(ro
         ToolResultMessage([_result("call_0")]),
     ]
     _refused(send(route, messages), "duplicate_tool_call_id")
+
+
+# ---------------------------------------------------------------------------
+# a stored call whose arguments cannot be read, holding no call, unanswered
+# ---------------------------------------------------------------------------
+
+_HELD_CALL = ToolCall("a", "f", {"i": 1}, "c_a")
+_HELD_ANSWER = ToolResultMessage([ToolResult("a", "f", {}, "ok", "c_a")])
+
+UNREADABLE_BESIDE_A_HELD_CALL: list[tuple[str, str, list[dict[str, Any]]]] = [
+    (
+        "anthropic, another id",
+        "anthropic",
+        [
+            {"type": "tool_use", "id": "a", "name": "f", "input": {"i": 1}},
+            {"type": "tool_use", "id": "x", "name": "f", "input": "{bad"},
+        ],
+    ),
+    (
+        "responses, another call id",
+        "openai",
+        [
+            {
+                "type": "function_call",
+                "id": "fc_a",
+                "call_id": "c_a",
+                "name": "f",
+                "arguments": '{"i":1}',
+            },
+            {
+                "type": "function_call",
+                "id": "fc_x",
+                "call_id": "c_x",
+                "name": "f",
+                "arguments": "{bad",
+            },
+        ],
+    ),
+    (
+        "anthropic, the call's own id, beside its block",
+        "anthropic",
+        [
+            {"type": "tool_use", "id": "a", "name": "f", "input": {"i": 1}},
+            {"type": "tool_use", "id": "a", "name": "f", "input": "{bad"},
+        ],
+    ),
+    (
+        "anthropic, the call's own id, alone",
+        "anthropic",
+        [{"type": "tool_use", "id": "a", "name": "f", "input": "{bad"}],
+    ),
+    (
+        "responses, the call's own call id, beside its item",
+        "openai",
+        [
+            {
+                "type": "function_call",
+                "id": "fc_a",
+                "call_id": "c_a",
+                "name": "f",
+                "arguments": '{"i":1}',
+            },
+            {
+                "type": "function_call",
+                "id": "fc_x",
+                "call_id": "c_a",
+                "name": "f",
+                "arguments": "{bad",
+            },
+        ],
+    ),
+    (
+        "responses, the call's own call id, alone",
+        "openai",
+        [
+            {
+                "type": "function_call",
+                "id": "fc_a",
+                "call_id": "c_a",
+                "name": "f",
+                "arguments": "{bad",
+            }
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("route", "stored"),
+    [(route, stored) for _label, route, stored in UNREADABLE_BESIDE_A_HELD_CALL],
+    ids=[label for label, _route, _stored in UNREADABLE_BESIDE_A_HELD_CALL],
+)
+def test_an_unanswered_stored_call_with_unreadable_arguments_beside_an_answered_call_is_malformed(
+    route: str, stored: list[dict[str, Any]]
+) -> None:
+    # Stored content holding no call whose arguments cannot be read, nothing
+    # answering it: refused as malformed, under another id or the call's own,
+    # before any id it shares is judged.
+    key = "content_blocks" if route == "anthropic" else "output_items"
+    messages: list[Message] = [
+        UserMessage("hi"),
+        AssistantMessage("", [_HELD_CALL], {key: stored}),
+        _HELD_ANSWER,
+    ]
+    _refused(send(route, messages), "malformed_tool_call_arguments")
