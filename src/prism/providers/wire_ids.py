@@ -948,15 +948,18 @@ def _names_another_tool(result: ToolResult, call: _Call) -> bool:
 def _states_another_call(result: ToolResult, call: _Call) -> bool:
     """Whether a result states a name or arguments other than its call's.
 
-    No name states none, and only absent or ``{}`` arguments make no claim:
-    concrete ones contradict a call whose own cannot be read.
+    No name states none. Arguments claim a call only as a mapping, and an
+    empty one makes no claim; any other states them, and contradicts a call
+    whose own cannot be read.
     """
-    name = result.tool_name
     if _names_another_tool(result, call):
         return True
-    if result.args:
-        return call.arguments is None or _canonical_arguments(name, result.args) != call.arguments
-    return False
+    if not isinstance(result.args, Mapping):
+        return False
+    given = _canonical_arguments(result.tool_name, result.args)
+    if given is None or given == "{}":
+        return False
+    return call.arguments is None or given != call.arguments
 
 
 def _contradicts(result: ToolResult, call: _Call) -> bool:
