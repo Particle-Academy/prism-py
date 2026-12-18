@@ -403,6 +403,19 @@ def unique_wire_ids(
             if message.tool_results:
                 in_run = False
 
+    # Stored content holding no call, whose arguments cannot be read and that
+    # nothing answers, is malformed: refused before any id it shares with a
+    # call is judged ambiguous.
+    for calls in carried:
+        for call in calls:
+            if (
+                call.holds_no_call
+                and not call.server
+                and not call.answered
+                and call.arguments is None
+            ):
+                name = call.name if isinstance(call.name, str) else ""
+                raise PrismError.malformed_tool_call_arguments(name)
     for calls in carried:
         by_id: dict[tuple[bool, str], list[_Call]] = {}
         for call in calls:
