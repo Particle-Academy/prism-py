@@ -394,15 +394,33 @@ def _responses_complete() -> dict[str, Any]:
     }
 
 
-def test_a_responses_call_with_no_item_id_gets_a_minted_one_and_keeps_its_call_id() -> None:
-    calls = _received("openai-responses", "complete", _responses_complete(), [])
-    body = _check("openai-responses", calls, f"openai_{ULID}", 2)
+def _responses_check(calls: list[ToolCall], expected: int) -> dict[str, Any]:
+    """A Responses call keeps the item id it came with, none when it had none;
+    only its call id, the id results pair by, is minted."""
+    assert len(calls) == expected
+    call_ids = [call.result_id for call in calls]
+    assert all(isinstance(each, str) and each for each in call_ids), call_ids
+    assert len(set(call_ids)) == len(call_ids)
+    return _replayed("openai-responses", calls)
 
+
+def _function_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [item for item in body["input"] if item.get("type") == "function_call"]
+
+
+@pytest.mark.parametrize("delivery", ["complete", "streamed"])
+def test_a_responses_call_with_no_item_id_keeps_none_and_keeps_its_call_id(delivery: str) -> None:
+    frames = _responses_streamed_of([dict(item) for item in RESPONSES_ITEMS])
+    calls = _received("openai-responses", delivery, _responses_complete(), frames)
+    body = _responses_check(calls, 2)
+
+    assert [call.id for call in calls] == ["", ""]
     assert [call.result_id for call in calls] == ["c1", "c2"]
-    assert [item["call_id"] for item in body["input"] if item.get("type") == "function_call"] == [
-        "c1",
-        "c2",
-    ]
+    sent = _function_calls(body)
+    assert [item["call_id"] for item in sent] == ["c1", "c2"]
+    assert all("id" not in item for item in sent), sent
+    outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
+    assert outputs == ["c1", "c2"]
 
 
 @pytest.mark.parametrize("call_id", [None, ""])
@@ -416,15 +434,16 @@ def test_a_responses_call_with_no_call_id_gets_a_minted_one(call_id: str | None)
     }
 
     calls = _received("openai-responses", "complete", complete, [])
-    body = _check("openai-responses", calls, f"openai_{ULID}", 1)
+    body = _responses_check(calls, 1)
 
     assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
-    assert calls[0].result_id != calls[0].id
+    assert calls[0].id == ""
+    assert all("id" not in item for item in _function_calls(body))
     outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
     assert outputs == [calls[0].result_id]
 
 
-def test_a_streamed_responses_call_with_no_id_gets_a_minted_one() -> None:
+def test_a_streamed_responses_call_with_no_id_gets_a_minted_call_id_and_no_item_id() -> None:
     frames = _data(
         [
             {
@@ -442,9 +461,11 @@ def test_a_streamed_responses_call_with_no_id_gets_a_minted_one() -> None:
         ]
     )
     calls = _received("openai-responses", "streamed", None, frames)
-    body = _check("openai-responses", calls, f"openai_{ULID}", 1)
+    body = _responses_check(calls, 1)
 
     assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
+    assert calls[0].id == ""
+    assert all("id" not in item for item in _function_calls(body))
     outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
     assert outputs == [calls[0].result_id]
 

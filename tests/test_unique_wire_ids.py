@@ -1277,6 +1277,10 @@ def test_a_responses_call_with_an_empty_item_id_is_sent_without_one(recorder: Re
         {"type": "web_search_tool_result", "content": []},
         {"type": "web_search_tool_result", "tool_use_id": None, "content": []},
         {"type": "mcp_tool_result", "content": []},
+        {"type": "server_tool_use", "name": "web_search", "input": {}},
+        {"type": "server_tool_use", "id": None, "name": "web_search", "input": {}},
+        {"type": "mcp_tool_use", "id": None, "name": "x", "server_name": "s", "input": {}},
+        {"type": "mcp_tool_use", "name": "x", "server_name": "s", "input": {}},
     ],
     ids=[
         "tool_use",
@@ -1284,6 +1288,10 @@ def test_a_responses_call_with_an_empty_item_id_is_sent_without_one(recorder: Re
         "server result absent",
         "server result null",
         "mcp result absent",
+        "server call absent",
+        "server call null",
+        "mcp call null",
+        "mcp call absent",
     ],
 )
 def test_a_stored_call_or_result_block_with_no_id_is_refused(
@@ -1886,3 +1894,152 @@ def test_a_stored_item_holding_no_call_does_not_own_its_item_id(recorder: Record
     ]
     refused = _refused(recorder, ROUTE["openai-responses"], messages)
     assert refused.code == "unresolved_tool_result"
+
+
+def test_a_concrete_result_against_an_entry_whose_arguments_cannot_be_read_is_refused(
+    recorder: Recorder,
+) -> None:
+    """A stored block holding no call, with arguments that cannot be read, takes
+    no surplus result carrying arguments: only absent or {} arguments make no
+    claim, so the second same-id result contradicts it. (Wire property seed 2026,
+    conversation 185.)"""
+    messages: list[Message] = [
+        UserMessage("q0"),
+        AssistantMessage(
+            "",
+            [ToolCall("a", "f", {"q": "0.0.1"})],
+            {
+                "content_blocks": [
+                    {"type": "thinking", "thinking": "Thinking.", "signature": "sig"},
+                    {"type": "text", "text": "t"},
+                    {"type": "tool_use", "id": "a", "name": "f", "input": "{bad"},
+                ]
+            },
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("a", "f", {"q": "0.0.1"}, "stray"),
+                ToolResult("a", "f", {"q": "0.0.1"}, "real"),
+            ]
+        ),
+        UserMessage("end"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+def test_a_concrete_result_against_a_stored_item_whose_arguments_cannot_be_read_is_refused(
+    recorder: Recorder,
+) -> None:
+    item = {"type": "function_call", "id": "fc", "call_id": "zz", "name": "f", "arguments": "{bad"}
+    messages: list[Message] = [
+        UserMessage("q0"),
+        AssistantMessage("", [ToolCall("fc", "f", {"q": "1"})], {"output_items": [item]}),
+        ToolResultMessage(
+            [
+                ToolResult("fc", "f", {"q": "1"}, "stray"),
+                ToolResult("fc", "f", {"q": "1"}, "real"),
+            ]
+        ),
+        UserMessage("end"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize("args", [{}, None], ids=["empty", "absent"])
+def test_an_answered_malformed_call_with_its_record_replays_when_the_result_claims_nothing(
+    recorder: Recorder, route_name: str, args: Any
+) -> None:
+    stored: dict[str, Any]
+    if route_name == "anthropic":
+        call = ToolCall("c", "g", "{bad")
+        result = ToolResult("c", "g", args, "failed")
+        stored = {"content_blocks": [{"type": "tool_use", "id": "c", "name": "g", "input": "{bad"}]}
+    else:
+        call = ToolCall("fc", "g", "{bad", result_id="c")
+        result = ToolResult("fc", "g", args, "failed", tool_call_result_id="c")
+        stored = {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "fc",
+                    "call_id": "c",
+                    "name": "g",
+                    "arguments": "{bad",
+                }
+            ]
+        }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [call], stored),
+        ToolResultMessage([result]),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE[route_name], messages)
+    assert _sent(body, route_name)[-1][1] == "c"
+
+
+def test_a_server_result_naming_only_a_client_call_is_refused(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage(
+            "",
+            [ToolCall("x", "a", {})],
+            {
+                "content_blocks": [
+                    {"type": "tool_use", "id": "x", "name": "a", "input": {}},
+                    {"type": "web_search_tool_result", "tool_use_id": "x", "content": []},
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("x", "a", {}, "out")]),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+def test_a_client_result_naming_only_a_server_call_is_refused(recorder: Recorder) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage(
+            "",
+            [],
+            {
+                "content_blocks": [
+                    {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}},
+                    {"type": "tool_result", "tool_use_id": "s", "content": "client out"},
+                ]
+            },
+        ),
+        UserMessage("next"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+def test_two_responses_calls_with_empty_item_ids_are_both_sent_without_one(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall("", "f", {"q": 1}, result_id="c1"),
+                ToolCall("", "f", {"q": 2}, result_id="c2"),
+            ],
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("", "f", {}, "one", tool_call_result_id="c1"),
+                ToolResult("", "f", {}, "two", tool_call_result_id="c2"),
+            ]
+        ),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+    sent = _function_calls(body)
+    assert [item["call_id"] for item in sent] == ["c1", "c2"]
+    assert all("id" not in item for item in sent), sent

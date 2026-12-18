@@ -40,6 +40,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+import pytest
+
 from tests.replay_wire import send
 
 from prism.value_objects import ToolCall, ToolResult
@@ -567,6 +569,14 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         assert stats["stored_malformed_sent"] > 0, stats
         assert stats["stored_malformed_refused"] > 0, stats
         assert stats["injected_refused"] > 0, stats
+
+
+def test_seed_2026_holds_through_conversation_185(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fixed regression: seed 2026's conversation 185 once sent a result
+    carrying arguments under a stored block whose own could not be read."""
+    monkeypatch.setenv("PRISM_WIRE_PROPERTY_SEED", "2026")
+    monkeypatch.setenv("PRISM_WIRE_PROPERTY_EXAMPLES", "186")
+    test_openai_and_anthropic_pair_every_result_with_its_own_call()
 
 
 def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
