@@ -645,7 +645,7 @@ def test_anthropic_a_stored_malformed_tool_use_nothing_answers_is_refused() -> N
         "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
     }
     messages = [UserMessage("q"), AssistantMessage("", [], stored), UserMessage("x")]
-    _refused(send("anthropic", messages), "unreplayable_stored_content")
+    _refused(send("anthropic", messages), "malformed_tool_call_arguments")
 
 
 def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input() -> None:
@@ -676,7 +676,7 @@ def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() ->
         AssistantMessage("", [], {"output_items": [item]}),
         UserMessage("x"),
     ]
-    _refused(send("openai", messages), "unreplayable_stored_content")
+    _refused(send("openai", messages), "malformed_tool_call_arguments")
 
 
 # ---------------------------------------------------------------------------
