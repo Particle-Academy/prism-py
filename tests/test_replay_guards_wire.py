@@ -299,9 +299,9 @@ def test_ids_repeating_across_turns_pair_turn_by_turn(route: str) -> None:
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage("", [_call("call_0", "{bad")]),
-        ToolResultMessage([_result("call_0", content="first")]),
+        ToolResultMessage([ToolResult("call_0", "f", {}, "first")]),
         AssistantMessage("", [_call("call_0", {"q": 2})]),
-        ToolResultMessage([_result("call_0", content="second")]),
+        ToolResultMessage([ToolResult("call_0", "f", {"q": 2}, "second")]),
         UserMessage("x"),
     ]
     outcome = send(route, messages)
@@ -346,9 +346,9 @@ def test_two_calls_sharing_an_id_across_turns_are_sent_under_ids_of_their_own(
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage("", [_call("a", {"q": 1})]),
-        ToolResultMessage([_result("a", content="one")]),
+        ToolResultMessage([ToolResult("a", "f", {"q": 1}, "one")]),
         AssistantMessage("", [_call("a", {"q": 2})]),
-        ToolResultMessage([_result("a", content="two")]),
+        ToolResultMessage([ToolResult("a", "f", {"q": 2}, "two")]),
         UserMessage("x"),
     ]
     outcome = send(route, messages, entry=entry)
@@ -902,7 +902,7 @@ def test_replayable_a_result_answers_only_the_nearest_turn_holding_its_id(route:
         UserMessage("q"),
         AssistantMessage("", [_call("call_0", "{bad")]),
         AssistantMessage("", [_call("call_0", "{worse")]),
-        ToolResultMessage([_result("call_0")]),
+        ToolResultMessage([ToolResult("call_0", "f", {}, "r")]),
     ]
     # The older call is unanswered, so its unusable arguments are refused; on
     # Responses both calls are one run, answered by one result.

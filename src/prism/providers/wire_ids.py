@@ -149,6 +149,8 @@ class _Used:
         self._next: dict[str, int] = {}
         #: The wire id each original call id was last sent under.
         self.latest: dict[str, str] = {}
+        #: The ids (and call ids) more than one tool call of the request has.
+        self.repeated: set[str] = set()
 
     def __contains__(self, value: object) -> bool:
         return value in self._ids
@@ -367,6 +369,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
         of its message holds and no result answers. Names no ids.
     """
     used = _Used(_CANDIDATES[form])
+    used.repeated = _repeated_call_ids(messages)
     view = WireView(messages=list(messages))
     latest: _Answering | None = None
     carried: list[list[_Call]] = []
@@ -820,6 +823,22 @@ def _stored_blocks(
     return calls
 
 
+def _repeated_call_ids(messages: Sequence[Message]) -> set[str]:
+    """The ids, and separately the call ids, more than one tool call of the
+    whole request has: a result naming one is compared with the call it pairs
+    with, wherever the other call is."""
+    ids: dict[str, int] = {}
+    call_ids: dict[str, int] = {}
+    for message in messages:
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                if _is_id(call.id):
+                    ids[call.id] = ids.get(call.id, 0) + 1
+                if _is_id(call.result_id):
+                    call_ids[call.result_id] = call_ids.get(call.result_id, 0) + 1
+    return {value for counts in (ids, call_ids) for value, n in counts.items() if n > 1}
+
+
 def _results(
     message: ToolResultMessage, form: WireForm, used: _Used, latest: _Answering | None
 ) -> ToolResultMessage:
@@ -850,6 +869,13 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
         call = calls.next_unanswered(same)
         if len(same) > 1 and _contradicts(result, call):
             # Same-id results pair in order; one stating another call is ambiguous.
+            raise PrismError.duplicate_tool_call_id()
+        if (
+            call.pairs_as in used.repeated or call.call_id in used.repeated
+        ) and _states_another_call(result, call):
+            # Where its id repeats anywhere in the request, another step too,
+            # a result stating another call's name or arguments is ambiguous;
+            # only an id one call of the whole request has leaves them unread.
             raise PrismError.duplicate_tool_call_id()
         if by_call_id and named != call.pairs_as and _names_another_tool(result, call):
             # Found only by its call id, a result stating another tool's name
@@ -887,6 +913,20 @@ def _names_another_tool(result: ToolResult, call: _Call) -> bool:
     return isinstance(name, str) and bool(name) and isinstance(call.name, str) and call.name != name
 
 
+def _states_another_call(result: ToolResult, call: _Call) -> bool:
+    """Whether a result states a name or arguments other than its call's.
+
+    No name states none, and only absent or ``{}`` arguments make no claim:
+    concrete ones contradict a call whose own cannot be read.
+    """
+    name = result.tool_name
+    if _names_another_tool(result, call):
+        return True
+    if result.args:
+        return call.arguments is None or _canonical_arguments(name, result.args) != call.arguments
+    return False
+
+
 def _contradicts(result: ToolResult, call: _Call) -> bool:
     """Whether a result states an id, a name or arguments other than its call's.
 
@@ -898,12 +938,7 @@ def _contradicts(result: ToolResult, call: _Call) -> bool:
     named = result.tool_call_id
     if _is_id(named) and named not in (call.pairs_as, call.call_id):
         return True
-    name = result.tool_name
-    if isinstance(name, str) and name and isinstance(call.name, str) and call.name != name:
-        return True
-    if result.args:
-        return call.arguments is None or _canonical_arguments(name, result.args) != call.arguments
-    return False
+    return _states_another_call(result, call)
 
 
 def refuse_repeated_wire_ids(sent: Sequence[Any]) -> None:
