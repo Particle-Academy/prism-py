@@ -210,29 +210,150 @@ def _check(route: str, calls: list[ToolCall], pattern: str, expected: int) -> di
     return _replayed(route, calls)
 
 
+def _responses_complete_of(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """A Responses reply holding these function_call items, then a message."""
+    return {
+        "id": "r",
+        "model": "m",
+        "status": "completed",
+        "output": [*items, *OK["openai-responses"]["output"]],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+def _responses_streamed_of(items: list[dict[str, Any]]) -> list[str]:
+    return _data(
+        [
+            *(
+                {"type": "response.output_item.done", "output_index": at, "item": item}
+                for at, item in enumerate(items)
+            ),
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            },
+        ]
+    )
+
+
+def _anthropic_complete_of(blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "m",
+        "content": blocks,
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+def _anthropic_streamed_of(blocks: list[dict[str, Any]]) -> list[str]:
+    return _data(
+        [
+            {"type": "message_start", "message": {"id": "msg_1", "model": "m", "usage": {}}},
+            *[
+                event
+                for at, block in enumerate(blocks)
+                for event in (
+                    {
+                        "type": "content_block_start",
+                        "index": at,
+                        "content_block": {**block, "input": {}},
+                    },
+                    {
+                        "type": "content_block_delta",
+                        "index": at,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": json.dumps(block["input"]),
+                        },
+                    },
+                    {"type": "content_block_stop", "index": at},
+                )
+            ],
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
+            {"type": "message_stop"},
+        ]
+    )
+
+
+def _vector_bodies(route: str, given: list[dict[str, Any]]) -> tuple[Any, list[str]]:
+    """The complete reply and the stream frames carrying a vector's tool calls."""
+    if route == "openai-responses":
+        return _responses_complete_of(given), _responses_streamed_of(given)
+    if route == "anthropic":
+        return _anthropic_complete_of(given), _anthropic_streamed_of(given)
+    return _chat_complete(given), _chat_streamed(given)
+
+
+def _sent_ids(route: str, body: dict[str, Any]) -> tuple[list[Any], list[Any]]:
+    """The call ids and the result ids a replayed request carries, in order."""
+    if route == "openai-responses":
+        items = body["input"]
+        return (
+            [i["call_id"] for i in items if i.get("type") == "function_call"],
+            [i["call_id"] for i in items if i.get("type") == "function_call_output"],
+        )
+    if route == "anthropic":
+        blocks = [
+            b for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]
+        ]
+        return (
+            [b["id"] for b in blocks if b.get("type") == "tool_use"],
+            [b["tool_use_id"] for b in blocks if b.get("type") == "tool_result"],
+        )
+    return (
+        [call["id"] for call in body["messages"][1]["tool_calls"]],
+        [m["tool_call_id"] for m in body["messages"] if m["role"] == "tool"],
+    )
+
+
+def test_every_minted_vector_in_the_fixture_is_run() -> None:
+    assert sorted(vector["provider"] for vector in MINTED) == sorted(ROUTES)
+    for vector in MINTED:
+        assert sorted(vector["delivery"]) == ["complete", "streamed"], vector["id"]
+
+
 @pytest.mark.parametrize("delivery", ["complete", "streamed"])
 @pytest.mark.parametrize("vector", MINTED, ids=[vector["id"] for vector in MINTED])
 def test_every_minted_vector_mints_ids_of_its_shape_and_replays_them(
     vector: dict[str, Any], delivery: str
 ) -> None:
     assert delivery in vector["delivery"]
+    route = vector["provider"]
     shape = vector["expected"]["shape"]
     assert shape["unique_in_step"] is True
     assert shape["replay"] == "sent"
-    calls_given = vector["response"]["tool_calls"]
+    given = vector["response"]["tool_calls"]
 
-    calls = _received(
-        vector["provider"],
-        delivery,
-        _chat_complete(calls_given),
-        _chat_streamed(calls_given),
-    )
-    body = _check(vector["provider"], calls, shape["id_pattern"], len(calls_given))
+    complete, streamed = _vector_bodies(route, given)
+    calls = _received(route, delivery, complete, streamed)
+    assert len(calls) == len(given)
 
-    sent_calls = [call["id"] for call in body["messages"][1]["tool_calls"]]
-    sent_results = [m["tool_call_id"] for m in body["messages"] if m["role"] == "tool"]
-    assert sent_calls == [call.id for call in calls]
-    assert sent_results == sent_calls
+    if route == "openai-responses":
+        # The minted id is the call id results pair by; the item id is kept.
+        call_ids = [call.result_id for call in calls]
+        assert all(
+            isinstance(each, str) and re.fullmatch(shape["call_id_pattern"], each)
+            for each in call_ids
+        ), call_ids
+        assert len(set(call_ids)) == len(call_ids)
+        assert [call.id for call in calls] == shape["item_ids"]
+        body = _replayed(route, calls)
+        assert [i["id"] for i in body["input"] if i.get("type") == "function_call"] == shape[
+            "item_ids"
+        ]
+    else:
+        body = _check(route, calls, shape["id_pattern"], len(given))
+        call_ids = [call.id for call in calls]
+
+    sent_calls, sent_results = _sent_ids(route, body)
+    assert sent_calls == call_ids
+    assert sent_results == call_ids
 
 
 def test_a_provider_id_is_kept_as_given() -> None:

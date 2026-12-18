@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "8c5a9996a0c9eb7ca95aa24b98568d1a67a4d9d07152a3c96ce922550be2e883"
+VECTORS_SHA256 = "9af4fdc3da63db146f19b6565053ac25bc1d6dd02d88603fca3b6bdb4f9631ca"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -946,9 +946,16 @@ def test_every_core_vector_is_sent_or_refused_as_pinned(
         assert body["messages"] == _user_turns_joined(expected["messages"])
 
 
+def _all_tool_results(content: list[Any]) -> bool:
+    return bool(content) and all(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+    )
+
+
 def _user_turns_joined(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The Anthropic messages with a tool-result turn joined to the user turn
-    before it, as this map sends it; every block kept, in order."""
+    """The expected Anthropic messages with adjacent user turns that hold only
+    tool_result blocks joined into one, as this map sends consecutive
+    tool-result messages; nothing else is changed, every block kept in order."""
     joined: list[dict[str, Any]] = []
     for message in messages:
         previous = joined[-1] if joined else None
@@ -957,7 +964,8 @@ def _user_turns_joined(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and previous["role"] == "user" == message["role"]
             and isinstance(previous["content"], list)
             and isinstance(message["content"], list)
-            and all(block.get("type") == "tool_result" for block in message["content"])
+            and _all_tool_results(previous["content"])
+            and _all_tool_results(message["content"])
         ):
             joined[-1] = {**previous, "content": [*previous["content"], *message["content"]]}
         else:
@@ -1512,3 +1520,70 @@ def test_a_server_result_carried_past_a_paused_turn_goes_under_its_calls_wire_id
         ("server_tool_use", "t"),
         ("web_search_tool_result", "t"),
     ]
+
+
+def test_the_comparison_joins_only_adjacent_tool_result_turns() -> None:
+    def results(*ids: str) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": i, "content": i} for i in ids],
+        }
+
+    text = {"role": "user", "content": [{"type": "text", "text": "t"}]}
+    plain = {"role": "user", "content": "t"}
+    assistant = {"role": "assistant", "content": [{"type": "text", "text": "a"}]}
+
+    assert _user_turns_joined([results("a"), results("b")]) == [results("a", "b")]
+    for unchanged in (
+        [text, results("a")],
+        [results("a"), text],
+        [plain, results("a")],
+        [results("a"), assistant, results("b")],
+        [results("a"), {"role": "user", "content": []}],
+        [text, text],
+    ):
+        assert _user_turns_joined(unchanged) == unchanged
+    for vector in CORE:
+        messages = vector["expected"].get("messages")
+        if (
+            messages is not None
+            and vector["id"] != "core-results-split-over-two-messages-placed-together"
+        ):
+            assert _user_turns_joined(messages) == messages, vector["id"]
+
+
+def test_a_step_whose_id_and_name_group_has_more_results_than_calls_keeps_row_order() -> None:
+    from prism.value_objects.replayable_messages import results_in_call_order
+
+    results = [
+        ToolResult("z", "c", {}, "ok z"),
+        ToolResult("x", "a", {}, "ok x a 1"),
+        ToolResult("x", "a", {}, "ok x a 2"),
+    ]
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[ToolCall("x", "a", {}), ToolCall("x", "b", {}), ToolCall("z", "c", {})],
+        ),
+        ToolResultMessage(results),
+    ]
+
+    ordered = results_in_call_order(messages)
+
+    last = ordered[2]
+    assert isinstance(last, ToolResultMessage)
+    assert [result.result for result in last.tool_results] == ["ok z", "ok x a 1", "ok x a 2"]
+
+
+def test_renaming_a_replayed_block_leaves_the_stored_block_unchanged() -> None:
+    from prism.providers.wire_ids import apply_stored_ids
+
+    stored = {"type": "tool_use", "id": "x", "name": "a", "input": {}}
+    items: list[dict[str, Any]] = [stored]
+
+    apply_stored_ids(items, {0: {"id": "x_1"}})
+
+    assert items[0] == {"type": "tool_use", "id": "x_1", "name": "a", "input": {}}
+    assert list(items[0]) == ["type", "id", "name", "input"]
+    assert stored == {"type": "tool_use", "id": "x", "name": "a", "input": {}}

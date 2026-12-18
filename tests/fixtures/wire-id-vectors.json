@@ -5467,7 +5467,7 @@
       }
     ],
     "minted": {
-      "note": "Core only: a provider response, streamed or not, whose tool call has no id or an id of \"\" gets a freshly minted id. The id is random, so these vectors pin its SHAPE, not its bytes. response.tool_calls is the provider's tool-call list, the same in a complete response and assembled from a stream (delivery). expected.shape: id_pattern is the regular expression every resulting tool-call id matches (non-empty by construction): \"<provider>_\" followed by a ULID (26 characters of Crockford base 32) for OpenAI Chat Completions, and the last nine characters of one, checked against [a-zA-Z0-9]{9}, for Mistral; unique_in_step means no two tool calls of the step share an id; replay \"sent\" means the response replayed as history (each call answered) makes a next request carrying those ids that is sent, not refused.",
+      "note": "Core only: a provider response, streamed or not, whose tool call has no id or an id of \"\" gets a freshly minted id. The id is random, so these vectors pin its SHAPE, not its bytes. response.tool_calls is the provider's tool-call list, the same in a complete response and assembled from a stream (delivery). expected.shape: id_pattern is the regular expression every resulting tool-call id matches (non-empty by construction): \"<provider>_\" followed by a ULID (26 characters of Crockford base 32) for OpenAI Chat Completions, and the last nine characters of one, checked against [a-zA-Z0-9]{9}, for Mistral; unique_in_step means no two tool calls of the step share an id; replay \"sent\" means the response replayed as history (each call answered) makes a next request carrying those ids that is sent, not refused. For OpenAI Responses, response.tool_calls is the response's function_call output items, and the id minted is the call_id, the id a result pairs by: shape.call_id_pattern is the regular expression every resulting call_id matches, unique_in_step means no two calls of the step share a call_id, and shape.item_ids are the item ids the calls keep, in order. For Anthropic, response.tool_calls is the response's tool_use content blocks, and the minted id is \"anthropic_\" followed by a ULID.",
       "vectors": [
         {
           "id": "minted-ids-openai-chat",
@@ -5534,6 +5534,80 @@
           "expected": {
             "shape": {
               "id_pattern": "^[a-zA-Z0-9]{9}$",
+              "unique_in_step": true,
+              "replay": "sent"
+            }
+          }
+        },
+        {
+          "id": "minted-call-ids-openai-responses",
+          "title": "an OpenAI Responses function call missing its call_id and one with a call_id of \"\": both get minted call ids, and each keeps its item id",
+          "provider": "openai-responses",
+          "delivery": [
+            "complete",
+            "streamed"
+          ],
+          "response": {
+            "tool_calls": [
+              {
+                "id": "fc_1",
+                "type": "function_call",
+                "name": "probe",
+                "arguments": "{\"q\":\"a\"}",
+                "status": "completed"
+              },
+              {
+                "id": "fc_2",
+                "type": "function_call",
+                "call_id": "",
+                "name": "probe",
+                "arguments": "{\"q\":\"b\"}",
+                "status": "completed"
+              }
+            ]
+          },
+          "expected": {
+            "shape": {
+              "call_id_pattern": "^openai_[0-9A-HJKMNP-TV-Z]{26}$",
+              "item_ids": [
+                "fc_1",
+                "fc_2"
+              ],
+              "unique_in_step": true,
+              "replay": "sent"
+            }
+          }
+        },
+        {
+          "id": "minted-ids-anthropic",
+          "title": "an Anthropic response with one tool_use block missing its id and one with an id of \"\": both get minted ids",
+          "provider": "anthropic",
+          "delivery": [
+            "complete",
+            "streamed"
+          ],
+          "response": {
+            "tool_calls": [
+              {
+                "type": "tool_use",
+                "name": "probe",
+                "input": {
+                  "q": "a"
+                }
+              },
+              {
+                "id": "",
+                "type": "tool_use",
+                "name": "probe",
+                "input": {
+                  "q": "b"
+                }
+              }
+            ]
+          },
+          "expected": {
+            "shape": {
+              "id_pattern": "^anthropic_[0-9A-HJKMNP-TV-Z]{26}$",
               "unique_in_step": true,
               "replay": "sent"
             }

@@ -500,6 +500,12 @@ def test_the_line_is_phps(
         assert isinstance(refused, PrismError), refused
         assert (refused.code, str(refused)) == ("invalid_tool_call_id", _INVALID_ID)
         assert recorder.requests == []
+    elif tool_id == "":
+        # An empty id is no id: the request is refused before anything is
+        # sent, as every core refuses it; the line is still PHP's.
+        assert isinstance(refused, PrismError), refused
+        assert (refused.code, str(refused)) == ("invalid_tool_call_id", _INVALID_ID)
+        assert recorder.requests == []
     else:
         assert refused is None, refused
     assert _stripped_lines(caplog) == expected
