@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "3d7cda12ce9d43ec8c94cc7f2b06042fc5e719ebcbbb57abbc651e4de5d67d9c"
+VECTORS_SHA256 = "b1d0243e2b9f1a71f3bc6df28e7ef232152fbb2f6257722597ae5df6b90c4a27"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -2743,3 +2743,66 @@ def test_result_arguments_that_are_no_mapping_make_no_claim_where_the_id_repeats
         UserMessage("again"),
     ]
     _send(recorder, ROUTE[route_name], messages)
+
+
+def _contradiction(route_name: str) -> list[Message]:
+    """Two steps sharing an id, the second's result stating the first call's arguments."""
+    rid = "call_x" if route_name == "openai-responses" else None
+    first, second = ("fc_1", "fc_2") if rid else ("c1", "c1")
+    return [
+        AssistantMessage("", [ToolCall(first, "probe", {"q": "a"}, result_id=rid)]),
+        ToolResultMessage([ToolResult(first, "probe", {"q": "a"}, "a", tool_call_result_id=rid)]),
+        AssistantMessage("", [ToolCall(second, "probe", {"q": "b"}, result_id=rid)]),
+        ToolResultMessage([ToolResult(second, "probe", {"q": "a"}, "b", tool_call_result_id=rid)]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("route_name", "stored"),
+    [
+        (
+            "anthropic",
+            {"content_blocks": [{"type": "text", "text": "hi", "role": "user"}]},
+        ),
+        (
+            "anthropic",
+            {"thinking_blocks": [{"type": "text", "text": "not thinking"}]},
+        ),
+        (
+            "openai-responses",
+            {"output_items": [{"type": "message", "ID": "m1", "role": "assistant", "content": []}]},
+        ),
+    ],
+    ids=["anthropic role key", "anthropic thinking blocks", "responses ambiguous key"],
+)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_stored_content_that_cannot_be_read_is_refused_before_any_pairing(
+    recorder: Recorder, route_name: str, stored: dict[str, Any], where: str
+) -> None:
+    """One refusal order over the whole request: stored content that cannot be
+    read as checked is refused before a contradiction anywhere is judged."""
+    unreadable: list[Message] = [AssistantMessage("x", [], stored), UserMessage("q")]
+    steps = _contradiction(route_name)
+    middle = [*unreadable, *steps] if where == "before" else [*steps, UserMessage("q"), *unreadable]
+    messages: list[Message] = [UserMessage("go"), *middle, UserMessage("again")]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == "unreplayable_stored_content"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_a_stored_id_that_cannot_be_used_is_refused_before_any_pairing(
+    recorder: Recorder, route_name: str, where: str
+) -> None:
+    if route_name == "anthropic":
+        stored: dict[str, Any] = {
+            "content_blocks": [{"type": "tool_result", "tool_use_id": "", "content": "x"}]
+        }
+    else:
+        stored = {"output_items": [{"type": "function_call", "name": "p", "arguments": "{}"}]}
+    unreadable: list[Message] = [AssistantMessage("", [], stored), UserMessage("q")]
+    steps = _contradiction(route_name)
+    middle = [*unreadable, *steps] if where == "before" else [*steps, UserMessage("q"), *unreadable]
+    messages: list[Message] = [UserMessage("go"), *middle, UserMessage("again")]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == "invalid_tool_call_id"
