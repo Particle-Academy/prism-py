@@ -395,9 +395,12 @@ def _responses_complete() -> dict[str, Any]:
 
 
 def _responses_check(calls: list[ToolCall], expected: int) -> dict[str, Any]:
-    """A Responses call keeps the item id it came with, none when it had none;
-    only its call id, the id results pair by, is minted."""
-    assert len(calls) == expected
+    """A Responses call received with no item id gets a minted one, as its call
+    id is minted when missing: distinct ids, so parallel calls stay apart."""
+    ids = [call.id for call in calls]
+    assert len(ids) == expected
+    assert all(re.fullmatch(f"openai_{ULID}", each) for each in ids), ids
+    assert len(set(ids)) == len(ids)
     call_ids = [call.result_id for call in calls]
     assert all(isinstance(each, str) and each for each in call_ids), call_ids
     assert len(set(call_ids)) == len(call_ids)
@@ -408,19 +411,50 @@ def _function_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in body["input"] if item.get("type") == "function_call"]
 
 
+def _outputs(body: dict[str, Any]) -> dict[str, Any]:
+    return {
+        item["output"]: item["call_id"]
+        for item in body["input"]
+        if item.get("type") == "function_call_output"
+    }
+
+
 @pytest.mark.parametrize("delivery", ["complete", "streamed"])
-def test_a_responses_call_with_no_item_id_keeps_none_and_keeps_its_call_id(delivery: str) -> None:
+def test_parallel_responses_calls_with_no_item_id_get_distinct_minted_ids(delivery: str) -> None:
     frames = _responses_streamed_of([dict(item) for item in RESPONSES_ITEMS])
     calls = _received("openai-responses", delivery, _responses_complete(), frames)
     body = _responses_check(calls, 2)
 
-    assert [call.id for call in calls] == ["", ""]
     assert [call.result_id for call in calls] == ["c1", "c2"]
     sent = _function_calls(body)
-    assert [item["call_id"] for item in sent] == ["c1", "c2"]
-    assert all("id" not in item for item in sent), sent
-    outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
-    assert outputs == ["c1", "c2"]
+    assert [(item["id"], item["call_id"]) for item in sent] == [
+        (calls[0].id, "c1"),
+        (calls[1].id, "c2"),
+    ]
+    # Each answered separately, each result on its own call.
+    assert _outputs(body) == {"ok 0": "c1", "ok 1": "c2"}
+
+
+@pytest.mark.parametrize("delivery", ["complete", "streamed"])
+def test_parallel_responses_calls_with_no_ids_at_all_stay_apart(delivery: str) -> None:
+    items = [
+        {"type": "function_call", "name": "probe", "arguments": '{"q":"a"}'},
+        {"type": "function_call", "name": "probe", "arguments": '{"q":"b"}'},
+    ]
+    complete = {
+        **_responses_complete(),
+        "output": [
+            *({**item, "status": "completed"} for item in items),
+            *OK["openai-responses"]["output"],
+        ],
+    }
+    calls = _received("openai-responses", delivery, complete, _responses_streamed_of(items))
+    body = _responses_check(calls, 2)
+
+    assert all(re.fullmatch(f"openai_{ULID}", call.result_id or "") for call in calls)
+    sent = _function_calls(body)
+    assert [item["id"] for item in sent] == [call.id for call in calls]
+    assert _outputs(body) == {"ok 0": calls[0].result_id, "ok 1": calls[1].result_id}
 
 
 @pytest.mark.parametrize("call_id", [None, ""])
@@ -437,35 +471,7 @@ def test_a_responses_call_with_no_call_id_gets_a_minted_one(call_id: str | None)
     body = _responses_check(calls, 1)
 
     assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
-    assert calls[0].id == ""
-    assert all("id" not in item for item in _function_calls(body))
-    outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
-    assert outputs == [calls[0].result_id]
-
-
-def test_a_streamed_responses_call_with_no_id_gets_a_minted_call_id_and_no_item_id() -> None:
-    frames = _data(
-        [
-            {
-                "type": "response.output_item.done",
-                "output_index": 0,
-                "item": {"type": "function_call", "name": "probe", "arguments": "{}"},
-            },
-            {
-                "type": "response.completed",
-                "response": {
-                    "status": "completed",
-                    "usage": {"input_tokens": 1, "output_tokens": 1},
-                },
-            },
-        ]
-    )
-    calls = _received("openai-responses", "streamed", None, frames)
-    body = _responses_check(calls, 1)
-
-    assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
-    assert calls[0].id == ""
-    assert all("id" not in item for item in _function_calls(body))
+    assert calls[0].result_id != calls[0].id
     outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
     assert outputs == [calls[0].result_id]
 
