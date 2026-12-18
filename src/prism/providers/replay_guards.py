@@ -27,6 +27,7 @@ from typing import Any
 from prism.errors import PrismError
 from prism.providers.message_guards import (
     fold_key,
+    plain_key,
     refuse_non_system_prompts,
     refuse_reserved_attributes,
 )
@@ -173,7 +174,7 @@ def wire_key(key: Any) -> str:
         cannot write at all.
     """
     if isinstance(key, str):
-        return key
+        return plain_key(key)
     try:
         written: str = next(iter(json.loads(json.dumps({key: 0}))))
         return written

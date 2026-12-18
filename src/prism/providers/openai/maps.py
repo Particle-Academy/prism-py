@@ -10,7 +10,7 @@ from prism import canonical
 from prism._php import data_get, is_truthy, strval
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.message_guards import refuse_non_system_prompts
+from prism.providers.message_guards import plain_attributes, refuse_non_system_prompts
 from prism.providers.openai.replay import replayable_items
 from prism.providers.replay_guards import (
     is_well_formed_id,
@@ -301,7 +301,7 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
             *(_map_image(image) for image in message.images()),
             *(_map_document(document) for document in message.documents()),
         ],
-        **message.additional_attributes,
+        **plain_attributes(message.additional_attributes),
     }
 
 

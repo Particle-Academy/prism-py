@@ -27,6 +27,8 @@ from prism.value_objects.messages import SystemMessage
 __all__ = [
     "RESERVED_ATTRIBUTES",
     "fold_key",
+    "plain_attributes",
+    "plain_key",
     "refuse_non_system_prompts",
     "refuse_reserved_attributes",
 ]
@@ -70,14 +72,45 @@ def fold_key(key: str) -> str:
     return unicodedata.normalize("NFKC", folded)
 
 
+def plain_key(key: str) -> str:
+    """The text a key holds, as a plain :class:`str`.
+
+    The JSON encoder writes a ``str`` subclass (a ``str`` enum member, say) as
+    the text it holds, whatever its ``str()`` or case methods return, and a
+    mapping matches it by that text. So that text is what is checked and sent.
+    """
+    return key if type(key) is str else str.__str__(key)
+
+
+def plain_attributes(attributes: Mapping[Any, Any]) -> dict[str, Any]:
+    """A user message's attributes with plain :class:`str` keys, once checked.
+
+    :raises PrismError: ``reserved_message_attribute`` for a key that is not
+        text, two keys holding the same text, or a key that folds onto a
+        reserved key. Names no field or value.
+    """
+    plain: dict[str, Any] = {}
+    for key, value in attributes.items():
+        if not isinstance(key, str):
+            raise _reserved()
+        text = plain_key(key)
+        if text in plain or fold_key(text) in RESERVED_ATTRIBUTES:
+            raise _reserved()
+        plain[text] = value
+    return plain
+
+
 def refuse_reserved_attributes(attributes: Mapping[Any, Any]) -> None:
     """:raises PrismError: ``reserved_message_attribute``. Names no field or value."""
-    if any(fold_key(str(key)) in RESERVED_ATTRIBUTES for key in attributes):
-        raise PrismError(
-            ErrorCode.RESERVED_MESSAGE_ATTRIBUTE,
-            "A user message's additional attributes may not set its role, content, type "
-            "or tool-call fields.",
-        )
+    plain_attributes(attributes)
+
+
+def _reserved() -> PrismError:
+    return PrismError(
+        ErrorCode.RESERVED_MESSAGE_ATTRIBUTE,
+        "A user message's additional attributes may not set its role, content, type "
+        "or tool-call fields.",
+    )
 
 
 def refuse_non_system_prompts(system_prompts: Iterable[Any]) -> None:

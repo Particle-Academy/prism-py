@@ -15,6 +15,7 @@ BREAKING CHANGE: requests that used to be sent are now refused with `PrismError`
 - A stored tool call (an Anthropic `tool_use`, an OpenAI `function_call`) holds one of the turn's calls only when it is that call: same id or call id, same name, same arguments. A stored one with arguments that cannot be parsed is sent with empty arguments only when a result answers it, and is otherwise refused with `malformed_tool_call_arguments`.
 - Stored Anthropic `content_blocks` entries that are not objects are left out, as prism-ts does, instead of failing with an uncoded error.
 - Attribute and stored-content keys that differ from a reserved key only by letter case or compatibility form are refused.
+- Attribute keys are compared and sent as plain strings.
 
 ## 0.12.0 — 2026-11-26
 
