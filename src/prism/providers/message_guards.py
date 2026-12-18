@@ -26,12 +26,16 @@ prism-ts 0.13.0, code and key list alike:
   ``invalid_tool_call_id``, as prism-ts refuses it: it is no Unicode text, it
   could only fail in the encoder as a bare ``UnicodeEncodeError``, and a
   decoder that replaces it reads two different such ids as one.
+- Every such id that is a ``str`` subclass is read as the exact string it
+  holds before anything compares it: a subclass can define its own equality,
+  and an id no set can find would be sent twice.
 """
 
 from __future__ import annotations
 
 import unicodedata
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from prism.errors import ErrorCode, PrismError
@@ -130,7 +134,77 @@ def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
                 ids.extend((result.tool_call_id, result.tool_call_result_id))
         if any(_not_unicode(each) for each in ids):
             raise PrismError.invalid_tool_call_id()
-    return checked
+    return [_exact_ids(message) for message in checked]
+
+
+def exact_id(value: Any) -> Any:
+    """A ``str`` id as the exact string it holds; anything else as it is.
+
+    ``str.__str__`` is called on the base type, so a subclass's own
+    ``__str__``, ``__eq__`` or ``__hash__`` is never consulted.
+    """
+    if isinstance(value, str) and type(value) is not str:
+        return str.__str__(value)
+    return value
+
+
+def _is_inexact(value: Any) -> bool:
+    return isinstance(value, str) and type(value) is not str
+
+
+def _exact_ids(message: Message) -> Message:
+    """The message with every tool call, tool result and stored block id an exact ``str``."""
+    if isinstance(message, AssistantMessage):
+        calls = [
+            replace(
+                call,
+                id=exact_id(call.id),
+                result_id=exact_id(call.result_id),
+                reasoning_id=exact_id(call.reasoning_id),
+            )
+            if any(_is_inexact(v) for v in (call.id, call.result_id, call.reasoning_id))
+            else call
+            for call in message.tool_calls
+        ]
+        stored: dict[str, Any] = {}
+        for key, value in message.additional_content.items():
+            if isinstance(value, list) and any(
+                isinstance(block, Mapping)
+                and any(_is_inexact(block.get(name)) for name in _STORED_ID_KEYS)
+                for block in value
+            ):
+                stored[key] = [
+                    {
+                        name: exact_id(v) if name in _STORED_ID_KEYS else v
+                        for name, v in block.items()
+                    }
+                    if isinstance(block, Mapping)
+                    else block
+                    for block in value
+                ]
+        if stored or any(
+            new is not old for new, old in zip(calls, message.tool_calls, strict=True)
+        ):
+            return replace(
+                message,
+                tool_calls=calls,
+                additional_content={**message.additional_content, **stored},
+            )
+        return message
+    if isinstance(message, ToolResultMessage):
+        results = [
+            replace(
+                result,
+                tool_call_id=exact_id(result.tool_call_id),
+                tool_call_result_id=exact_id(result.tool_call_result_id),
+            )
+            if _is_inexact(result.tool_call_id) or _is_inexact(result.tool_call_result_id)
+            else result
+            for result in message.tool_results
+        ]
+        if any(new is not old for new, old in zip(results, message.tool_results, strict=True)):
+            return replace(message, tool_results=results)
+    return message
 
 
 #: The keys a replayed block or item is paired and typed by, on any provider.

@@ -384,7 +384,7 @@ def map_tool_calls(
             id=resolve_tool_call_id(data_get(item, "id"), "openai"),
             name=data_get(item, "name"),
             arguments=ToolCall.storable_arguments(data_get(item, "arguments")),
-            result_id=data_get(item, "call_id"),
+            result_id=resolve_tool_call_id(data_get(item, "call_id"), "openai"),
             reasoning_id=data_get(reasonings, "0.id"),
             reasoning_summary=data_get(reasonings, "0.summary"),
         )

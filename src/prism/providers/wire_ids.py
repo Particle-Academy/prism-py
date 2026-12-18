@@ -193,6 +193,9 @@ class _Call:
     #: The tool name, and the arguments as :func:`_canonical_arguments` reads them.
     name: Any = None
     arguments: str | None = None
+    #: A provider's own call (an Anthropic ``*_tool_use`` block), answered only
+    #: by a result block of its kind; a client call only by a client result.
+    server: bool = False
 
 
 @dataclass
@@ -226,8 +229,10 @@ class _Answering:
     def __init__(self, calls: Sequence[_Call] = ()) -> None:
         #: The calls in order; extended in place as a Responses run grows.
         self.calls: list[_Call] = []
-        self._by_id: dict[str, list[_Call]] = {}
+        self._by_id: dict[tuple[bool, str], list[_Call]] = {}
         self._by_call_id: dict[str, list[_Call]] = {}
+        #: Per item id, the call ids of the client calls with it.
+        self._call_ids: dict[str, set[str]] = {}
         # Per list, where its first call with no result may be: calls before
         # it are all answered, and an answer is never undone.
         self._from: dict[int, int] = {}
@@ -237,13 +242,29 @@ class _Answering:
         for call in calls:
             self.calls.append(call)
             if _is_id(call.pairs_as):
-                self._by_id.setdefault(call.pairs_as, []).append(call)
-            if _is_id(call.call_id):
+                self._by_id.setdefault((call.server, call.pairs_as), []).append(call)
+            if _is_id(call.call_id) and not call.server:
                 self._by_call_id.setdefault(call.call_id, []).append(call)
+                if _is_id(call.pairs_as):
+                    self._call_ids.setdefault(call.pairs_as, set()).add(call.call_id)
 
-    def by_id(self, value: Any) -> list[_Call]:
-        """The calls with this id, in order."""
-        return self._by_id.get(value, []) if _is_id(value) else []
+    def by_id(self, value: Any, server: bool = False) -> list[_Call]:
+        """The calls of one kind with this id, in order.
+
+        :raises PrismError: ``duplicate_tool_call_id`` when no call of that
+            kind has it but a call of the other kind does: a result answers
+            only a call of its own kind.
+        """
+        if not _is_id(value):
+            return []
+        same = self._by_id.get((server, value), [])
+        if not same and (not server, value) in self._by_id:
+            raise PrismError.duplicate_tool_call_id()
+        return same
+
+    def call_ids_of(self, value: Any) -> set[str]:
+        """The call ids of the client calls whose id is this one."""
+        return self._call_ids.get(value, set()) if _is_id(value) else set()
 
     def by_call_id(self, value: Any) -> list[_Call]:
         """The Responses calls with this call id, in order."""
@@ -278,9 +299,10 @@ def _continues_a_run(form: WireForm) -> bool:
     return form is WireForm.RESPONSES
 
 
-def _group_key(call: _Call) -> str | None:
-    """The id results name a call by: a Responses call's call id, else its id."""
-    return call.call_id if _is_id(call.call_id) else call.pairs_as
+def _group_key(call: _Call) -> tuple[bool, str] | None:
+    """The id results name a call by (a Responses call's call id, else its id), with its kind."""
+    key = call.call_id if _is_id(call.call_id) else call.pairs_as
+    return None if key is None else (call.server, key)
 
 
 def _refuse_ambiguous(same: list[_Call]) -> None:
@@ -318,7 +340,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
                 in_run = False
 
     for calls in carried:
-        by_id: dict[str, list[_Call]] = {}
+        by_id: dict[tuple[bool, str], list[_Call]] = {}
         for call in calls:
             key = _group_key(call)
             if key is not None:
@@ -545,6 +567,16 @@ def _held_first(tied: dict[int, int], entries: list[tuple[int, Mapping[str, Any]
     return held + [position for position, _entry in entries if position not in holding]
 
 
+def _in_stored_slots(
+    tied: dict[int, int], entries: list[tuple[int, Mapping[str, Any]]]
+) -> list[int]:
+    """Stored positions in the order they take ids: stored order, the slots of
+    the blocks holding calls taken by those blocks in the calls' order."""
+    held = iter(tied[at] for at in sorted(tied))
+    holding = set(tied.values())
+    return [next(held) if position in holding else position for position, _entry in entries]
+
+
 def _stored_items(
     message: AssistantMessage,
     stored: list[Mapping[str, Any]],
@@ -632,10 +664,16 @@ def _stored_blocks(
         for p, block in enumerate(stored)
         if _is_call_block(block.get("type")) and _stored_id(block.get("id")) is not None
     ]
-    tied = _tie(message.tool_calls, blocks, "input", _BLOCK_PASSES)
+    # A tool call is a client call: only a tool_use block holds one.
+    tied = _tie(
+        message.tool_calls,
+        [(p, block) for p, block in blocks if block.get("type") == "tool_use"],
+        "input",
+        _BLOCK_PASSES,
+    )
 
     by_position: dict[int, _Call] = {}
-    for position in _held_first(tied, blocks):
+    for position in _in_stored_slots(tied, blocks):
         block = stored[position]
         block_id = str(block.get("id"))
         wire_id = used.claim(block_id)
@@ -644,6 +682,7 @@ def _stored_blocks(
             wire_id=wire_id,
             name=block.get("name"),
             arguments=_canonical_arguments(block.get("name"), block.get("input")),
+            server=block.get("type") != "tool_use",
         )
         if wire_id != block_id:
             renames[position] = {"id": wire_id}
@@ -678,7 +717,7 @@ def _stored_blocks(
         named = _stored_id(named) if _is_result_block(kind) else None
         if named is None:
             continue
-        same = answering.by_id(named)
+        same = answering.by_id(named, server=kind != "tool_result")
         if same:
             wire: str = str(answering.next_unanswered(same).wire_id)
         elif kind == "tool_result":
@@ -713,8 +752,8 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
     wanted = result.tool_call_result_id if by_call_id else named
     if by_call_id:
         # A result naming a call of the message must carry that call's call id.
-        owners = calls.by_id(named)
-        if owners and not any(call.call_id == wanted for call in owners):
+        owners = calls.call_ids_of(named)
+        if owners and wanted not in owners:
             raise PrismError.unresolved_tool_result()
     same = calls.by_call_id(wanted) if by_call_id else calls.by_id(wanted)
 
@@ -777,7 +816,8 @@ def refuse_repeated_wire_ids(sent: Sequence[Any]) -> None:
     results: set[str] = set()
 
     def once(seen: set[str], values: Sequence[Any]) -> None:
-        for value in dict.fromkeys(value for value in values if _is_id(value)):
+        exact = (str.__str__(value) for value in values if _is_id(value))
+        for value in dict.fromkeys(exact):
             if value in seen:
                 raise PrismError.duplicate_tool_call_id()
             seen.add(value)

@@ -48,36 +48,62 @@ def replayable_messages(messages: Sequence[Message]) -> list[Message]:
 def results_in_call_order(messages: Sequence[Message]) -> list[Message]:
     """Each step's results in the order of its calls, when every result is placed.
 
-    A step is one assistant message's calls; it is answered by the tool-result
-    messages after it, until the next assistant message carrying calls, and a
-    result never leaves its message. A result goes to the step's only call
-    with its id. Where the id repeats in the step, results and calls are
+    A step is one assistant message's calls and every tool-result message after
+    it, up to the next assistant message carrying calls. Its results are placed
+    together, across all of those messages: a result goes to the step's only
+    call with its id. Where the id repeats in the step, results and calls are
     grouped by id and tool name as stored, and the results of a group fill its
     calls in row order. A result cannot be placed when its id repeats and it
     has no name, when no call has its id, or when its group has more results
-    than calls; then the whole message keeps its order. A step whose call ids
-    are all distinct is never reordered. The sort is stable, and arguments
-    never place a result. Results are then paired in order when ids are
-    assigned, and a contradiction is refused there. The stored messages are
-    not changed.
+    than calls; then the whole step keeps its order. A step whose call ids are
+    all distinct is never reordered. Otherwise the step's results are sorted,
+    stably, by the place of their calls, and given back to the step's
+    messages in the slots they held: each message keeps its number of
+    results. Arguments never place a result. Results are then paired in order
+    when ids are assigned, and a contradiction is refused there. The stored
+    messages are not changed.
     """
     ordered = list(messages)
     step: _StepIndex | None = None
+    slots: list[int] = []
 
     for index, message in enumerate(ordered):
         if isinstance(message, AssistantMessage):
             if message.tool_calls:
+                _place_step(ordered, step, slots)
                 step = _index(message.tool_calls)
+                slots = []
             continue
-        if not isinstance(message, ToolResultMessage) or len(message.tool_results) < 2:
-            continue
-        places = None if step is None else _places(message.tool_results, step)
-        if places is None or places == sorted(places):
-            continue
-        in_order = sorted(zip(places, message.tool_results, strict=True), key=lambda pair: pair[0])
-        ordered[index] = replace(message, tool_results=[result for _place, result in in_order])
+        if isinstance(message, ToolResultMessage) and step is not None:
+            slots.append(index)
+    _place_step(ordered, step, slots)
 
     return ordered
+
+
+def _place_step(ordered: list[Message], step: _StepIndex | None, slots: list[int]) -> None:
+    """Sort one step's results by the place of their calls, across its messages, in place."""
+    if step is None or not slots:
+        return
+    held: list[ToolResultMessage] = []
+    for index in slots:
+        message = ordered[index]
+        assert isinstance(message, ToolResultMessage)
+        held.append(message)
+    results = [result for message in held for result in message.tool_results]
+    if len(results) < 2:
+        return
+    places = _places(results, step)
+    if places is None or places == sorted(places):
+        return
+    in_order = iter(
+        result
+        for _place, result in sorted(zip(places, results, strict=True), key=lambda pair: pair[0])
+    )
+    for index, message in zip(slots, held, strict=True):
+        given = [next(in_order) for _result in message.tool_results]
+        if any(new is not old for new, old in zip(given, message.tool_results, strict=True)):
+            ordered[index] = replace(message, tool_results=given)
 
 
 #: A step's calls by id, and by id and tool name: (by_id, by_id_and_name), or

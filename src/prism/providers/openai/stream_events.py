@@ -88,9 +88,12 @@ def _tool_call(payload: dict[str, Any]) -> StreamEvent | None:
 
     return ToolCallEvent(
         tool_call=ToolCall(
-            id=resolve_tool_call_id(_str(item.get("call_id")) or _str(item.get("id")), "openai"),
+            # The item id, and the call id results name the call by, each minted
+            # when the provider sent none.
+            id=resolve_tool_call_id(item.get("id"), "openai"),
             name=_str(item.get("name")),
             arguments=ToolCall.storable_arguments(item.get("arguments")),
+            result_id=resolve_tool_call_id(item.get("call_id"), "openai"),
         ),
         message_id=_str(payload.get("item_id")) or _str(item.get("id")),
     )
