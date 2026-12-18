@@ -67,6 +67,7 @@ __all__ = [
     "apply_stored_ids",
     "mistral_wire_candidate",
     "refuse_repeated_wire_ids",
+    "refuse_unusable_stored_ids",
     "refuse_unreplayable_calls",
     "unique_wire_ids",
     "wire_candidate",
@@ -404,6 +405,28 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
             view.unheld_unanswered = True
 
     return view
+
+
+def refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> None:
+    """Every stored id the walk reads, checked over the whole request before any
+    step is paired: a stored call or result with no usable id is refused first,
+    wherever it is.
+
+    :raises PrismError: ``invalid_tool_call_id``
+    """
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        stored = _stored_list(message, form)
+        for entry in stored or ():
+            kind = entry.get("type")
+            if form is WireForm.RESPONSES:
+                if kind == "function_call":
+                    _sendable_call_id(entry.get("call_id"), entry.get("id"))
+            elif _is_call_block(kind):
+                _usable_id(entry.get("id"))
+            elif _is_result_block(kind):
+                _usable_id(entry.get("tool_use_id"))
 
 
 def _stored_list(message: AssistantMessage, form: WireForm) -> list[Mapping[str, Any]] | None:

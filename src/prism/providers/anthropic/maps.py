@@ -38,6 +38,7 @@ from prism.providers.wire_ids import (
     apply_stored_ids,
     refuse_repeated_wire_ids,
     refuse_unreplayable_calls,
+    refuse_unusable_stored_ids,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -251,9 +252,15 @@ def map_messages(
     stand_ins: list[tuple[Any, str]] = []
 
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    view = unique_wire_ids(
-        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.ANTHROPIC
-    )
+    checked = results_in_call_order(refuse_invalid_tool_call_ids(messages))
+    # One refusal order over the whole request: unusable ids, then stored
+    # content that cannot be read as checked, then pairing, then a stored call
+    # nothing holds or answers.
+    refuse_unusable_stored_ids(checked, WireForm.ANTHROPIC)
+    for message in checked:
+        if isinstance(message, AssistantMessage):
+            _refuse_unreadable_stored(message)
+    view = unique_wire_ids(checked, WireForm.ANTHROPIC)
     for index, message in enumerate(replayable_messages(view.messages)):
         explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
         # Tagged as placed through the cache API, so a tool-result block's own
@@ -530,6 +537,30 @@ def _replayed_tool_output_without_marks(
         report_once(owner, kind, tool_id, removed[0])
         if dropped is not None:
             dropped.extend(StrippedToolOutputMark(kind, tool_id) for _ in range(removed[0]))
+
+
+def _refuse_unreadable_stored(message: AssistantMessage) -> None:
+    """The checks on a message's stored content that do not depend on pairing.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    replay = message.additional_content.get("content_blocks")
+    if isinstance(replay, list):
+        if not all(isinstance(block, Mapping) for block in replay):
+            raise PrismError.unreplayable_stored_content()
+        content_blocks = replay_content_blocks(replay)
+        refuse_ambiguous_stored_content(content_blocks)
+        refuse_role_keys(content_blocks)
+        return
+    if isinstance(message.additional_content.get("thinking_blocks"), list):
+        stored = message.additional_content["thinking_blocks"]
+        if not all(
+            isinstance(block, Mapping) and block.get("type") in ("thinking", "redacted_thinking")
+            for block in stored
+        ):
+            raise PrismError.unreplayable_stored_content()
+        refuse_ambiguous_stored_content(stored)
+        refuse_role_keys(stored)
 
 
 def _append_assistant(

@@ -24,6 +24,7 @@ from prism.providers.wire_ids import (
     apply_stored_ids,
     refuse_repeated_wire_ids,
     refuse_unreplayable_calls,
+    refuse_unusable_stored_ids,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -76,10 +77,18 @@ def map_messages(
     # that could not be sent: its wire call id and its tool name.
     stand_ins: list[tuple[Any, Any]] = []
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    view = unique_wire_ids(
-        results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True)),
-        WireForm.RESPONSES,
-    )
+    checked = results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True))
+    # One refusal order over the whole request: unusable ids, then stored
+    # content that cannot be read as checked, then pairing, then a stored call
+    # nothing holds or answers.
+    refuse_unusable_stored_ids(checked, WireForm.RESPONSES)
+    for message in checked:
+        if isinstance(message, AssistantMessage):
+            replay = message.additional_content.get("output_items")
+            if isinstance(replay, list) and replay:
+                stored = replayable_items(replay)
+                refuse_ambiguous_stored_content(stored)
+    view = unique_wire_ids(checked, WireForm.RESPONSES)
     conversation = replayable_messages(view.messages)
     stored_ids = [None] * len(system_prompts) + [
         view.stored.get(index) for index in range(len(conversation))
