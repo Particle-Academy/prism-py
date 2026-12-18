@@ -825,6 +825,11 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
         if len(same) > 1 and _contradicts(result, call):
             # Same-id results pair in order; one stating another call is ambiguous.
             raise PrismError.duplicate_tool_call_id()
+        if by_call_id and named != call.pairs_as and _names_another_tool(result, call):
+            # Found only by its call id, a result stating another tool's name
+            # contradicts even a lone call; a lone call's arguments are never
+            # compared.
+            raise PrismError.duplicate_tool_call_id()
         wire_id: Any = named
         if call.wire_id is not None and named == call.pairs_as:
             wire_id = call.wire_id
@@ -848,6 +853,12 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
         return replace(result, tool_call_result_id=emitted)
     used.take(_usable_id(named))
     return result
+
+
+def _names_another_tool(result: ToolResult, call: _Call) -> bool:
+    """Whether a result states a tool name other than its call's; no name states none."""
+    name = result.tool_name
+    return isinstance(name, str) and bool(name) and isinstance(call.name, str) and call.name != name
 
 
 def _contradicts(result: ToolResult, call: _Call) -> bool:
