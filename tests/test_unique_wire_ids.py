@@ -2258,3 +2258,26 @@ def test_a_result_for_a_lone_call_stating_other_arguments_by_its_id_is_sent(
         UserMessage("again"),
     ]
     _send(recorder, ROUTE["anthropic"], messages)
+
+
+@pytest.mark.parametrize("args", [{}, {"q": 1}], ids=["no args", "first call's args"])
+def test_two_host_built_calls_sharing_a_call_id_with_one_result_are_refused(
+    recorder: Recorder, args: dict[str, Any]
+) -> None:
+    """Two calls share call_a and one result answers: which one it answers
+    cannot be known, so the count mismatch is refused, not sent with a call
+    left unanswered."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall("", "f", {"q": 1}, result_id="call_a"),
+                ToolCall("", "f", {"q": 2}, result_id="call_a"),
+            ],
+        ),
+        ToolResultMessage([ToolResult("", "f", args, "r", tool_call_result_id="call_a")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
