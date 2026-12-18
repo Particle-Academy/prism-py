@@ -67,8 +67,8 @@ __all__ = [
     "apply_stored_ids",
     "mistral_wire_candidate",
     "refuse_repeated_wire_ids",
-    "refuse_unusable_stored_ids",
     "refuse_unreplayable_calls",
+    "refuse_unusable_stored_ids",
     "unique_wire_ids",
     "wire_candidate",
 ]
