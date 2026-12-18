@@ -67,6 +67,7 @@ __all__ = [
     "apply_stored_ids",
     "mistral_wire_candidate",
     "refuse_repeated_wire_ids",
+    "refuse_unreplayable_calls",
     "unique_wire_ids",
     "wire_candidate",
 ]
@@ -212,6 +213,23 @@ class WireView:
     messages: list[Message]
     stored: dict[int, StoredIds] = field(default_factory=dict)
     appended: dict[int, list[ToolCall]] = field(default_factory=dict)
+    #: Whether stored content carries a call no tool call of its message holds
+    #: and no result answers: refused by :func:`refuse_unreplayable_calls`
+    #: once the body is built, after every other check.
+    unheld_unanswered: bool = False
+
+
+def refuse_unreplayable_calls(view: WireView) -> None:
+    """Refuse a request whose stored content carries a call of its own.
+
+    Run last, once the body is built and checked: a stored call whose
+    arguments cannot be parsed is refused as malformed, and repeated ids as
+    duplicates, before this.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    if view.unheld_unanswered:
+        raise PrismError.unreplayable_stored_content()
 
 
 def apply_stored_ids(items: list[dict[str, Any]], ids: StoredIds | None) -> None:
@@ -345,8 +363,8 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
 
     :raises PrismError: ``duplicate_tool_call_id`` when which call a result
         answers is ambiguous, or a result is sent under an id already used;
-        ``unreplayable_stored_content`` when stored content carries a call no
-        tool call of its message holds and no result answers. Names no ids.
+        and records in the view when stored content carries a call no tool call
+        of its message holds and no result answers. Names no ids.
     """
     used = _Used(_CANDIDATES[form])
     view = WireView(messages=list(messages))
@@ -380,7 +398,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
         # call of its message holds must be answered by a result, or the
         # request would hand the model a call nobody made.
         if any(call.holds_no_call and not call.server and not call.answered for call in calls):
-            raise PrismError.unreplayable_stored_content()
+            view.unheld_unanswered = True
 
     return view
 

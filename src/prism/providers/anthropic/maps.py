@@ -37,6 +37,7 @@ from prism.providers.wire_ids import (
     WireForm,
     apply_stored_ids,
     refuse_repeated_wire_ids,
+    refuse_unreplayable_calls,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -325,6 +326,7 @@ def map_messages(
     _check_system_placement(items)
     refuse_repeated_wire_ids(items)
     _refuse_unanswered_stand_ins(items, stand_ins)
+    refuse_unreplayable_calls(view)
 
     return items
 
