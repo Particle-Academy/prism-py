@@ -44,6 +44,7 @@ from prism.value_objects.messages import (
     Message,
     SystemMessage,
     ToolResultMessage,
+    UserMessage,
 )
 
 __all__ = [
@@ -102,6 +103,9 @@ def refuse_non_system_prompts(system_prompts: Iterable[Any]) -> None:
 #: The top-level keys of a replayed stored block or item that hold an id.
 _STORED_ID_KEYS = ("id", "tool_use_id", "call_id")
 
+#: The stored content a provider map replays as blocks or items.
+_REPLAYED_LISTS = ("content_blocks", "output_items")
+
 
 def _not_unicode(value: Any) -> bool:
     """Whether ``value`` is a str holding a surrogate (in a str, always a lone one).
@@ -112,13 +116,19 @@ def _not_unicode(value: Any) -> bool:
 
 
 def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
-    """The messages, once no tool call or tool result id in them holds a lone surrogate.
+    """The messages, once no tool call or tool result id in them is unusable.
 
-    Checked before anything is mapped; the error names no ids.
+    Checked before anything is mapped; the error names no ids. A user
+    message's reserved attributes are refused before any id is read.
 
-    :raises PrismError: ``invalid_tool_call_id``
+    :raises PrismError: ``reserved_message_attribute``, ``invalid_tool_call_id``
     """
     checked = list(messages)
+    # A user message whose attributes would rewrite it is refused first, as
+    # prism-ts refuses it, whatever else the request holds.
+    for message in checked:
+        if isinstance(message, UserMessage):
+            refuse_reserved_attributes(message.additional_attributes)
     for message in checked:
         ids: list[Any] = []
         if isinstance(message, AssistantMessage):
@@ -132,9 +142,50 @@ def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
         elif isinstance(message, ToolResultMessage):
             for result in message.tool_results:
                 ids.extend((result.tool_call_id, result.tool_call_result_id))
-        if any(_not_unicode(each) for each in ids):
+        if any(_not_unicode(each) for each in ids) or not _typed_ids(message):
             raise PrismError.invalid_tool_call_id()
     return [_exact_ids(message) for message in checked]
+
+
+def _typed_ids(message: Message) -> bool:
+    """Whether every tool call and tool result id of the message has a type an id can have.
+
+    A call's id and a result's call id are strings; a call's reasoning id is
+    a string or absent; a call's result id and a result's result id are
+    absent or a non-empty string (an empty id is no id, and a result id is
+    the id a call is answered under). A value built from JSON or by hand can
+    carry a number, a bool or a mapping there, which could pair a result with
+    a call it does not answer, or fail later as something other than a typed
+    refusal.
+    """
+
+    def optional(value: Any) -> bool:
+        return value is None or isinstance(value, str)
+
+    def result_id(value: Any) -> bool:
+        return value is None or (isinstance(value, str) and value != "")
+
+    if isinstance(message, AssistantMessage):
+        # A replayed stored block or item: an id key it carries is a string.
+        for key in _REPLAYED_LISTS:
+            stored = message.additional_content.get(key)
+            if isinstance(stored, list) and not all(
+                optional(block.get(name))
+                for block in stored
+                if isinstance(block, Mapping)
+                for name in _STORED_ID_KEYS
+            ):
+                return False
+        return all(
+            isinstance(call.id, str) and result_id(call.result_id) and optional(call.reasoning_id)
+            for call in message.tool_calls
+        )
+    if isinstance(message, ToolResultMessage):
+        return all(
+            isinstance(result.tool_call_id, str) and result_id(result.tool_call_result_id)
+            for result in message.tool_results
+        )
+    return True
 
 
 def exact_id(value: Any) -> Any:

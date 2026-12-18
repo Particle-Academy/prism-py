@@ -71,6 +71,9 @@ def map_messages(
     """
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
+    # Each replayed stored function_call sent with {} in place of arguments
+    # that could not be sent: its wire call id and its tool name.
+    stand_ins: list[tuple[Any, Any]] = []
     # Every call and result under an id of its own (see prism.providers.wire_ids).
     view = unique_wire_ids(
         results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.RESPONSES
@@ -89,7 +92,7 @@ def map_messages(
         if isinstance(message, UserMessage):
             mapped.append(_map_user_message(message))
         elif isinstance(message, AssistantMessage):
-            mapped.extend(_map_assistant_message(message, wire_ids, unheld))
+            mapped.extend(_map_assistant_message(message, wire_ids, unheld, stand_ins))
         elif isinstance(message, ToolResultMessage):
             mapped.extend(_map_tool_result_message(message))
         elif isinstance(message, SystemMessage):
@@ -98,7 +101,34 @@ def map_messages(
             raise PrismError.unknown_message_type(type(message).__name__)
 
     refuse_repeated_wire_ids(mapped)
+    _refuse_unanswered_stand_ins(mapped, stand_ins)
     return mapped
+
+
+def _refuse_unanswered_stand_ins(
+    mapped: Sequence[Mapping[str, Any]], stand_ins: Sequence[tuple[Any, Any]]
+) -> None:
+    """A replayed stored function_call whose arguments could not be sent back
+    goes as ``{}`` only when a later function_call_output answers its call id.
+
+    Checked on the input built, whose call ids are each used once.
+
+    :raises PrismError: ``malformed_tool_call_arguments``
+    """
+    for call_id, name in stand_ins:
+        at = next(
+            (
+                i
+                for i, item in enumerate(mapped)
+                if item.get("type") == "function_call" and item.get("call_id") == call_id
+            ),
+            len(mapped),
+        )
+        if not any(
+            later.get("type") == "function_call_output" and later.get("call_id") == call_id
+            for later in mapped[at + 1 :]
+        ):
+            raise PrismError.malformed_tool_call_arguments(name if isinstance(name, str) else "")
 
 
 def _map_user_message(message: UserMessage) -> dict[str, Any]:
@@ -179,6 +209,7 @@ def _map_assistant_message(
     message: AssistantMessage,
     wire_ids: StoredIds | None = None,
     unheld: Sequence[ToolCall] | None = None,
+    stand_ins: list[tuple[Any, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
@@ -189,12 +220,7 @@ def _map_assistant_message(
         # The same replay every other path sends for unusable arguments; then
         # each call no stored item holds, after them.
         return [
-            {
-                **item,
-                "arguments": _ToolCall(
-                    "", "", _ToolCall.storable_arguments(item.get("arguments"))
-                ).replayable_arguments_text(),
-            }
+            _replayable_function_call(item, stand_ins)
             if item.get("type") == "function_call"
             else item
             for item in stored
@@ -225,6 +251,20 @@ def _map_assistant_message(
         )
 
     return mapped
+
+
+def _replayable_function_call(
+    item: dict[str, Any], stand_ins: list[tuple[Any, Any]] | None
+) -> dict[str, Any]:
+    """A replayed stored function_call with the arguments every other path sends.
+
+    Arguments that could not be sent back go as ``{}``, a stand-in that a later
+    output must answer.
+    """
+    stored = _ToolCall("", "", _ToolCall.storable_arguments(item.get("arguments")))
+    if stored.has_malformed_arguments() and stand_ins is not None:
+        stand_ins.append((item.get("call_id"), item.get("name")))
+    return {**item, "arguments": stored.replayable_arguments_text()}
 
 
 def _function_call(call: ToolCall) -> dict[str, Any]:

@@ -245,6 +245,9 @@ def map_messages(
     # same turn and move what "its last block" would mean.
     derived: tuple[int, int, Message] | None = None
     volatile_seen = False
+    # Each replayed stored tool_use sent with input {} in place of input that
+    # could not be sent: its wire id and its tool name.
+    stand_ins: list[tuple[Any, str]] = []
 
     # Every call and result under an id of its own (see prism.providers.wire_ids).
     view = unique_wire_ids(
@@ -287,7 +290,13 @@ def map_messages(
             )
         elif isinstance(message, AssistantMessage):
             _append_assistant(
-                message, items, mark, dropped, view.stored.get(index), view.appended.get(index)
+                message,
+                items,
+                mark,
+                dropped,
+                view.stored.get(index),
+                view.appended.get(index),
+                stand_ins,
             )
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items, mark)
@@ -315,8 +324,61 @@ def map_messages(
 
     _check_system_placement(items)
     refuse_repeated_wire_ids(items)
+    _refuse_unanswered_stand_ins(items, stand_ins)
 
     return items
+
+
+def _replayable_tool_use(
+    block: dict[str, Any], stand_ins: list[tuple[Any, str]] | None
+) -> dict[str, Any]:
+    """A replayed stored tool_use as it can be sent.
+
+    Input that could not be sent back as written goes as ``{}``, and the block
+    is then a stand-in, sent only if a later tool_result answers it.
+    """
+    if block.get("type") != "tool_use":
+        return block
+    stored = ToolCall("", "", ToolCall.storable_arguments(block.get("input")))
+    if not stored.has_malformed_arguments():
+        return block
+    name = block.get("name")
+    if stand_ins is not None:
+        stand_ins.append((block.get("id"), name if isinstance(name, str) else ""))
+    return {**block, "input": {}}
+
+
+def _refuse_unanswered_stand_ins(
+    items: Sequence[Mapping[str, Any]], stand_ins: Sequence[tuple[Any, str]]
+) -> None:
+    """Each stand-in is answered by a tool_result naming its id in a later turn.
+
+    Checked on the request built, whose ids are each used once.
+
+    :raises PrismError: ``malformed_tool_call_arguments``
+    """
+
+    def blocks(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        content = item.get("content")
+        if not isinstance(content, list):
+            return []
+        return [block for block in content if isinstance(block, Mapping)]
+
+    for wire_id, name in stand_ins:
+        at = next(
+            (
+                i
+                for i, item in enumerate(items)
+                if any(b.get("type") == "tool_use" and b.get("id") == wire_id for b in blocks(item))
+            ),
+            len(items),
+        )
+        if not any(
+            b.get("type") == "tool_result" and b.get("tool_use_id") == wire_id
+            for item in items[at + 1 :]
+            for b in blocks(item)
+        ):
+            raise PrismError.malformed_tool_call_arguments(name)
 
 
 _MARKABLE = (UserMessage, AssistantMessage, ToolResultMessage, SystemMessage)
@@ -475,6 +537,7 @@ def _append_assistant(
     dropped: list[StrippedToolOutputMark] | None = None,
     wire_ids: StoredIds | None = None,
     unheld: Sequence[ToolCall] | None = None,
+    stand_ins: list[tuple[Any, str]] | None = None,
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
@@ -488,6 +551,7 @@ def _append_assistant(
         _replayed_tool_output_without_marks(content_blocks, message, dropped)
         # Renamed after the marks are reported, which name the stored ids.
         apply_stored_ids(content_blocks, wire_ids)
+        content_blocks = [_replayable_tool_use(block, stand_ins) for block in content_blocks]
         # Each call no stored block holds, after them.
         content_blocks.extend(_tool_use(call) for call in unheld or ())
         if content_blocks:

@@ -791,12 +791,13 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
 def _contradicts(result: ToolResult, call: _Call) -> bool:
     """Whether a result states a name or arguments other than its call's.
 
-    A result stating no name, or no arguments, says nothing either way.
+    A result stating no name, or no arguments, says nothing either way; nor
+    does a call whose own arguments cannot be read.
     """
     name = result.tool_name
     if isinstance(name, str) and name and isinstance(call.name, str) and call.name != name:
         return True
-    if result.args:
+    if result.args and call.arguments is not None:
         return _canonical_arguments(name, result.args) != call.arguments
     return False
 
