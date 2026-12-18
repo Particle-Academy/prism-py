@@ -20,7 +20,7 @@ from prism.providers.provider_tools import provider_tool_options
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 
-__all__ = ["DEFAULT_MAX_TOKENS", "build_request_body", "build_structured_body"]
+__all__ = ["DEFAULT_MAX_TOKENS", "build_request_body", "build_structured_body", "build_tools"]
 
 #: Anthropic requires ``max_tokens`` and documents no default.
 #:
@@ -73,8 +73,7 @@ def build_request_body(
         # An EMPTY tool list collapses to None and the key vanishes. Sending
         # `tools: []` changes tool_choice defaults on some models and is
         # rejected outright by others.
-        # Provider tools first, as the reference sends them.
-        "tools": [*_provider_tools(request), *map_tools(request.tools)] or None,
+        "tools": build_tools(request) or None,
         "tool_choice": map_tool_choice(request.tool_choice),
         "thinking": _thinking(request, default_thinking_budget),
         "metadata": request.provider_option("metadata"),
@@ -118,6 +117,14 @@ def build_structured_body(
         "format": {"type": "json_schema", "schema": request.schema.to_dict()},
     }
     return body
+
+
+def build_tools(request: Request) -> list[dict[str, Any]]:
+    """Provider tools first, as the reference sends them, then the caller's tools.
+
+    The one place the tool list is decided; an empty list is left out of the body.
+    """
+    return [*_provider_tools(request), *map_tools(request.tools)]
 
 
 def _provider_tools(request: Request) -> list[dict[str, Any]]:
