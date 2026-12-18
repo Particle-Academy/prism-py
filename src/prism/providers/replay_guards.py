@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from prism.errors import PrismError
-from prism.providers.message_guards import refuse_non_system_prompts, refuse_reserved_attributes
+from prism.providers.message_guards import (
+    fold_key,
+    refuse_non_system_prompts,
+    refuse_reserved_attributes,
+)
 from prism.value_objects.messages import (
     AssistantMessage,
     Message,
@@ -178,11 +181,6 @@ def wire_key(key: Any) -> str:
         raise PrismError.unreplayable_stored_content() from error
 
 
-def _folded(key: str) -> str:
-    """A key as a lenient decoder may read it: NFKC, then lower case."""
-    return unicodedata.normalize("NFKC", key).lower()
-
-
 def _unambiguous_type(value: Any) -> bool:
     """Whether only one decoder reading can be given to this ``type``.
 
@@ -210,8 +208,9 @@ def refuse_ambiguous_stored_content(objects: Sequence[Mapping[Any, Any]]) -> Non
     Checked on the top level of each block or item, which is where every id,
     type and input the pairing reads lives:
 
-    - two keys that fold alike (NFKC, lower case), or a key that folds to a
-      structural key without being it (``ID``, ``CALL_ID``, ``Type``);
+    - two keys that fold alike (:func:`fold_key`), or a key that folds to a
+      structural key without being it (``ID``, ``CALL_ID``, ``Type``, or a
+      key that is not pure ASCII);
     - a ``type`` that is not one plain lower-case name, or is a variant of a
       structural type;
     - a stored ``message`` item with a ``role`` other than ``assistant``.
@@ -224,7 +223,7 @@ def refuse_ambiguous_stored_content(objects: Sequence[Mapping[Any, Any]]) -> Non
         seen: set[str] = set()
         for key in stored:
             written = wire_key(key)
-            form = _folded(written)
+            form = fold_key(written)
             if form in seen or (form in _STRUCTURAL_KEYS and written != form):
                 raise PrismError.unreplayable_stored_content()
             seen.add(form)

@@ -24,10 +24,15 @@ from typing import Any
 from prism.errors import ErrorCode, PrismError
 from prism.value_objects.messages import SystemMessage
 
-__all__ = ["RESERVED_ATTRIBUTES", "refuse_non_system_prompts", "refuse_reserved_attributes"]
+__all__ = [
+    "RESERVED_ATTRIBUTES",
+    "fold_key",
+    "refuse_non_system_prompts",
+    "refuse_reserved_attributes",
+]
 
-#: Matched after NFKC normalisation and lower-casing, as decoders that match
-#: keys without regard to case read ``Role`` and ``ROLE`` as ``role``.
+#: Matched after :func:`fold_key`, as decoders that match keys without regard
+#: to case read ``Role`` and ``ROLE`` as ``role``.
 RESERVED_ATTRIBUTES = frozenset(
     {
         "role",
@@ -45,13 +50,29 @@ RESERVED_ATTRIBUTES = frozenset(
 )
 
 
-def _folded(key: Any) -> str:
-    return unicodedata.normalize("NFKC", str(key)).lower()
+#: The Turkic dotless and dotted i, which full case folding leaves apart from ``i``.
+_TURKIC_I = str.maketrans({"\u0131": "i", "\u0130": "i"})
+
+
+def fold_key(key: str) -> str:
+    """A key as a decoder matching keys without regard to case or form may read it.
+
+    A pure-ASCII key is lower-cased, as before. Any other key is put in NFKC,
+    case folded, has the Turkic dotless and dotted i (and an ``i`` followed by
+    a combining dot above, which case folding leaves) read as ``i``, and is put
+    in NFKC again. So a key that is not pure ASCII and differs from a reserved
+    or structural key only by case or compatibility form folds onto that key.
+    """
+    if key.isascii():
+        return key.lower()
+    folded = unicodedata.normalize("NFKC", key).casefold()
+    folded = folded.translate(_TURKIC_I).replace("i\u0307", "i")
+    return unicodedata.normalize("NFKC", folded)
 
 
 def refuse_reserved_attributes(attributes: Mapping[Any, Any]) -> None:
     """:raises PrismError: ``reserved_message_attribute``. Names no field or value."""
-    if any(_folded(key) in RESERVED_ATTRIBUTES for key in attributes):
+    if any(fold_key(str(key)) in RESERVED_ATTRIBUTES for key in attributes):
         raise PrismError(
             ErrorCode.RESERVED_MESSAGE_ATTRIBUTE,
             "A user message's additional attributes may not set its role, content, type "
