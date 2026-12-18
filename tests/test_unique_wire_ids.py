@@ -1981,7 +1981,11 @@ def test_an_answered_malformed_call_with_its_record_replays_when_the_result_clai
     assert _sent(body, route_name)[-1][1] == "c"
 
 
-def test_a_server_result_naming_only_a_client_call_is_refused(recorder: Recorder) -> None:
+@pytest.mark.parametrize("answered", [False, True], ids=["unanswered", "answered"])
+def test_a_server_result_naming_only_a_client_call_is_refused(
+    recorder: Recorder, answered: bool
+) -> None:
+    """Refused by kind itself: unanswered, nothing else on the request repeats the id."""
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage(
@@ -1994,26 +1998,7 @@ def test_a_server_result_naming_only_a_client_call_is_refused(recorder: Recorder
                 ]
             },
         ),
-        ToolResultMessage([ToolResult("x", "a", {}, "out")]),
-    ]
-    refused = _refused(recorder, ROUTE["anthropic"], messages)
-    assert refused.code == "duplicate_tool_call_id"
-
-
-def test_a_client_result_naming_only_a_server_call_is_refused(recorder: Recorder) -> None:
-    messages: list[Message] = [
-        UserMessage("q"),
-        AssistantMessage(
-            "",
-            [],
-            {
-                "content_blocks": [
-                    {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}},
-                    {"type": "tool_result", "tool_use_id": "s", "content": "client out"},
-                ]
-            },
-        ),
-        UserMessage("next"),
+        ToolResultMessage([ToolResult("x", "a", {}, "out")]) if answered else UserMessage("next"),
     ]
     refused = _refused(recorder, ROUTE["anthropic"], messages)
     assert refused.code == "duplicate_tool_call_id"
@@ -2043,3 +2028,17 @@ def test_two_responses_calls_with_empty_item_ids_are_both_sent_without_one(
     sent = _function_calls(body)
     assert [item["call_id"] for item in sent] == ["c1", "c2"]
     assert all("id" not in item for item in sent), sent
+
+
+def test_an_empty_result_name_places_no_result_where_an_id_repeats(recorder: Recorder) -> None:
+    """An empty name is no name: where the id repeats, the result cannot be
+    placed, the step keeps row order, and the contradiction that leaves is
+    refused, even when a call of the step is named ""."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("b", "x", {"n": 1}), ToolCall("b", "", {"n": 2})]),
+        ToolResultMessage([ToolResult("b", "", {}, "empty"), ToolResult("b", "x", {}, "x")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code == "duplicate_tool_call_id"
