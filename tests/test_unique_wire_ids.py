@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "45d166adde4b552a7debfa476819a384b8ef2641e3cf3f75919b4ff135342f82"
+VECTORS_SHA256 = "b150e1c0d599e49b34e85e44d297124f6e0faf46f992deeb97cf0cf521cf8c90"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -2546,6 +2546,91 @@ def test_a_result_claiming_no_arguments_is_sent_where_the_id_repeats_in_another_
         ToolResultMessage([ToolResult("c1", "probe", {"q": "a"}, "ok a", tool_call_result_id=rid)]),
         AssistantMessage("", [ToolCall("c1", "probe", {"q": "b"}, result_id=rid)]),
         ToolResultMessage([ToolResult("c1", "probe", args, "again", tool_call_result_id=rid)]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)
+
+
+def _stored_without_call(route_name: str) -> tuple[dict[str, Any], str, str | None]:
+    """Stored content holding no call: the content, the id a result names it
+    by, and on Responses the call id it shares."""
+    if route_name == "anthropic":
+        block = {"type": "tool_use", "id": "c1", "name": "probe", "input": {"q": "a"}}
+        return {"content_blocks": [block]}, "c1", None
+    item = {
+        "type": "function_call",
+        "id": "fc_s",
+        "call_id": "call_x",
+        "name": "probe",
+        "arguments": '{"q":"a"}',
+        "status": "completed",
+    }
+    return {"output_items": [item]}, "fc_s", "call_x"
+
+
+def _stored_then_call(
+    route_name: str, first: dict[str, Any] | None, second: dict[str, Any] | None
+) -> list[Message]:
+    """A stored call holding no call of its message, answered; then a step whose
+    call shares its id (on Responses, its call id), answered."""
+    stored, stored_id, rid = _stored_without_call(route_name)
+    later = "c1" if rid is None else "fc_2"
+    return [
+        UserMessage("go"),
+        AssistantMessage("", [], stored),
+        ToolResultMessage([ToolResult(stored_id, "probe", first, "ok a", tool_call_result_id=rid)]),
+        AssistantMessage("", [ToolCall(later, "probe", {"q": "b"}, result_id=rid)]),
+        ToolResultMessage([ToolResult(later, "probe", second, "ok b", tool_call_result_id=rid)]),
+        UserMessage("again"),
+    ]
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [({}, {"q": "a"}), ({"q": "b"}, {}), ({"q": "b"}, {"q": "b"})],
+    ids=["later step states the stored arguments", "own step states the later call's", "both"],
+)
+def test_stored_content_holding_no_call_counts_where_its_id_repeats(
+    recorder: Recorder,
+    route_name: str,
+    first: dict[str, Any],
+    second: dict[str, Any],
+) -> None:
+    """Stored content holding no call counts when finding the ids that repeat:
+    a result it takes is compared with its stored name and arguments, and a
+    later call sharing its id with the arguments that call was made with."""
+    refused = _refused(recorder, ROUTE[route_name], _stored_then_call(route_name, first, second))
+    assert refused.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [({}, {"q": "b"}), ({"q": "a"}, {"q": "b"}), (None, None), ({}, {})],
+    ids=["own arguments", "each its own", "absent", "empty"],
+)
+def test_stored_content_holding_no_call_whose_id_repeats_is_sent_when_results_agree(
+    recorder: Recorder,
+    route_name: str,
+    first: dict[str, Any] | None,
+    second: dict[str, Any] | None,
+) -> None:
+    _send(recorder, ROUTE[route_name], _stored_then_call(route_name, first, second))
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_stored_content_holding_no_call_with_an_id_of_its_own_leaves_its_result_uncompared(
+    recorder: Recorder, route_name: str
+) -> None:
+    """An id appearing once in the whole request leaves its result's arguments uncompared."""
+    stored, stored_id, rid = _stored_without_call(route_name)
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [], stored),
+        ToolResultMessage(
+            [ToolResult(stored_id, "probe", {"q": "z"}, "ok a", tool_call_result_id=rid)]
+        ),
         UserMessage("again"),
     ]
     _send(recorder, ROUTE[route_name], messages)
