@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "f9367883b5155d6e657e8134384ce601ed19dcaa4d65d542ec915896274e1eee"
+VECTORS_SHA256 = "45d166adde4b552a7debfa476819a384b8ef2641e3cf3f75919b4ff135342f82"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -2503,6 +2503,49 @@ def test_a_stored_call_on_a_message_with_no_tool_calls_that_a_result_answers_is_
         UserMessage("go"),
         AssistantMessage("", [], {next(iter(stored)): entries[1:]}),
         ToolResultMessage([result]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-chat", "mistral", "openai-responses"])
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [({"q": "a"}, "probe"), ({}, "other")],
+    ids=["other arguments", "other name"],
+)
+def test_a_result_contradicting_its_call_is_refused_where_the_id_repeats_in_another_step(
+    recorder: Recorder, route_name: str, args: dict[str, Any], name: str
+) -> None:
+    """An id that repeats anywhere in the request, another step too, leaves a
+    result's name and arguments compared with the call it pairs with."""
+    responses = route_name == "openai-responses"
+    rid = "c1" if responses else None
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("c1", "probe", {"q": "a"}, result_id=rid)]),
+        ToolResultMessage([ToolResult("c1", "probe", {"q": "a"}, "ok a", tool_call_result_id=rid)]),
+        AssistantMessage("", [ToolCall("c1", "probe", {"q": "b"}, result_id=rid)]),
+        ToolResultMessage([ToolResult("c1", name, args, "again", tool_call_result_id=rid)]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-chat", "mistral", "openai-responses"])
+@pytest.mark.parametrize("args", [{}, None], ids=["empty", "absent"])
+def test_a_result_claiming_no_arguments_is_sent_where_the_id_repeats_in_another_step(
+    recorder: Recorder, route_name: str, args: Any
+) -> None:
+    responses = route_name == "openai-responses"
+    rid = "c1" if responses else None
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("c1", "probe", {"q": "a"}, result_id=rid)]),
+        ToolResultMessage([ToolResult("c1", "probe", {"q": "a"}, "ok a", tool_call_result_id=rid)]),
+        AssistantMessage("", [ToolCall("c1", "probe", {"q": "b"}, result_id=rid)]),
+        ToolResultMessage([ToolResult("c1", "probe", args, "again", tool_call_result_id=rid)]),
         UserMessage("again"),
     ]
     _send(recorder, ROUTE[route_name], messages)
