@@ -2360,3 +2360,39 @@ def test_an_empty_id_anywhere_is_refused_before_any_step_is_paired(
     ]
     refused = _refused(recorder, ROUTE[route_name], messages)
     assert refused.code == "invalid_tool_call_id"
+
+
+@pytest.mark.parametrize(
+    ("first_id", "second_id", "result_own_id"),
+    [
+        ("fc_1", "fc_2", ""),
+        ("fc_1", "fc_2", "call_a"),
+        ("", "x", ""),
+        ("x", "", ""),
+    ],
+    ids=[
+        "R1 empty result id",
+        "R2 result id names no call",
+        "Q1 empty item first",
+        "Q2 empty item second",
+    ],
+)
+def test_a_result_placed_by_a_shared_call_id_alone_needs_every_sharing_call_answered(
+    recorder: Recorder, first_id: str, second_id: str, result_own_id: str
+) -> None:
+    """Placed by its call id alone, a result leaves another call with that call
+    id unanswered: fewer results than such calls is refused, nothing sent."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall(first_id, "f", {"q": 1}, result_id="call_a"),
+                ToolCall(second_id, "f", {"q": 2}, result_id="call_a"),
+            ],
+        ),
+        ToolResultMessage([ToolResult(result_own_id, "f", {}, "r", tool_call_result_id="call_a")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
