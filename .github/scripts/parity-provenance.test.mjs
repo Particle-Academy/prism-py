@@ -84,10 +84,30 @@ test('canonical execution jobs have no dependency cache and every pin read is au
       if (!job.includes('repository: Particle-Academy/prism-parity')) continue;
       checked++;
       assert.doesNotMatch(job, /^\s+cache:|uses: actions\/cache@/m, name);
-      if (name !== 'parity-drift') assert.match(job, /id: parity\n {8}env:\n {10}GH_TOKEN: \$\{\{ github.token \}\}/, name);
+      assert.match(job, /id: parity\n {8}env:\n {10}GH_TOKEN: \$\{\{ github.token \}\}/, name);
     }
   }
   assert.equal(checked, 5);
+});
+
+test('prism-parity is only ever checked out at the pinned revision', () => {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift', 'publish']) {
+    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    for (const step of text.split(/^ {6}- /m)) {
+      if (!step.includes('repository: Particle-Academy/prism-parity')) continue;
+      assert.match(step, /^ {10}ref: \$\{\{ steps\.parity\.outputs\.sha \}\}$/m, name);
+    }
+  }
+});
+
+test('the drift job against main is report-only and runs nothing from prism-parity', () => {
+  const text = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
+  const drift = text.slice(text.indexOf('\n  drift:\n'));
+  assert(drift.length > 20, 'parity-drift.yml has a drift job');
+  assert.match(drift, /^ {4}continue-on-error: true$/m);
+  assert.doesNotMatch(drift, /repository: Particle-Academy\/prism-parity/);
+  assert.doesNotMatch(drift, /^\s+(?:run: )?(?:npm|npx|node)\b/m);
+  assert.doesNotMatch(drift, /exit [1-9]/);
 });
 
 

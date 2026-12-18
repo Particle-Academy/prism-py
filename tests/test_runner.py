@@ -71,8 +71,10 @@ def test_stream_trace_json_survives_ascii_stdout() -> None:
         "0.1.22": 21,
         "0.1.23": 21,
         "0.1.24": 21,
-        # 0.1.25..0.1.44 add or change security-corpus rows, value-object-roundtrip
+        # 0.1.25..0.1.52 add or change security-corpus rows, value-object-roundtrip
         # rows and probe declarations; anthropic-text-stream is unchanged.
+        # 0.1.45..0.1.52 change only harness-plans and harness-thread-rows and
+        # add harness-approval-pairing, all security-corpus (G-387).
         "0.1.25": 21,
         "0.1.26": 21,
         "0.1.27": 21,
@@ -93,6 +95,14 @@ def test_stream_trace_json_survives_ascii_stdout() -> None:
         "0.1.42": 21,
         "0.1.43": 21,
         "0.1.44": 21,
+        "0.1.45": 21,
+        "0.1.46": 21,
+        "0.1.47": 21,
+        "0.1.48": 21,
+        "0.1.49": 21,
+        "0.1.50": 21,
+        "0.1.51": 21,
+        "0.1.52": 21,
     }.get(document["corpus_version"])
     assert all(row["status"] == "pass" for row in document["results"])
     trace = json.loads(document["results"][0]["trace_comparison"]["actual"])

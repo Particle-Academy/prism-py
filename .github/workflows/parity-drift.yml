@@ -6,6 +6,16 @@ name: Parity drift
 # decoration: a faithful control that must pass everything, and eleven mutants
 # that must each fail an EXACT set of case ids. A table every plausible
 # implementation passes proves nothing.
+#
+# The corpus job runs the corpus at the revision pinned in
+# conformance/parity.lock. Nothing here checks out or runs prism-parity main:
+# main moves without review on this side, so running it would let an
+# unreviewed corpus change turn this port red, or green, overnight.
+#
+# Drift against main is the second job: it asks the GitHub compare API how far
+# the pin is behind, and which suites and loader version that lag covers, and
+# writes it to the job summary. It is REPORT-ONLY and never fails on lag. A pin
+# behind main is closed by a reviewed re-pin of conformance/parity.lock.
 
 on:
   push:
@@ -25,14 +35,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Checkout prism-parity
-        uses: actions/checkout@v4
-        with:
-          repository: Particle-Academy/prism-parity
-          ref: main
-          path: .parity
-          persist-credentials: false
 
       # BEFORE the install, and in this file rather than only in tests.yml. pip
       # runs a package's build backend to install it, so an unapproved or
@@ -111,6 +113,22 @@ jobs:
           node .third-party-allowlist/third-party/check.mjs --repo .
           node -e "require('node:fs').rmSync('.third-party-allowlist',{recursive:true,force:true})"
 
+      - name: Read pinned parity revision
+        id: parity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_OPTIONS: ''
+          NODE_PATH: ''
+        run: node .github/scripts/parity-pin.mjs
+
+      - name: Checkout prism-parity
+        uses: actions/checkout@v4
+        with:
+          repository: Particle-Academy/prism-parity
+          ref: ${{ steps.parity.outputs.sha }}
+          path: .parity
+          persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -133,3 +151,66 @@ jobs:
 
       - name: Probes
         run: python -m pytest tests/test_probes.py -ra
+
+  drift:
+    name: Pin lag behind prism-parity main (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Report-only by decision: lag is reviewed and closed by a re-pin, so it
+    # must never turn this workflow red. Nothing from prism-parity is checked
+    # out or executed here; only metadata is read through the API.
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: conformance/parity.lock
+          sparse-checkout-cone-mode: false
+
+      - name: Report pin lag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: Particle-Academy/prism-parity
+          LOADER: loaders/py/src/prism_conformance/VERSION
+        run: |
+          # GitHub runs bash with -e and pipefail; this step reports and never
+          # stops, so a failed read leaves a note instead of ending the step.
+          set -u +e +o pipefail
+          out="$GITHUB_STEP_SUMMARY"
+          pin="$(tr -d '\r\n' < conformance/parity.lock)"
+          if ! [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "conformance/parity.lock is not one 40-hex SHA; nothing to compare." >> "$out"
+            exit 0
+          fi
+          compare() { gh api -H 'Cache-Control: no-cache' "repos/$REPO/compare/$pin...main" --jq "$1"; }
+          if ! status="$(compare .status)"; then
+            echo "Could not read the compare API for $pin...main; lag not reported." >> "$out"
+            exit 0
+          fi
+          ahead="$(compare .ahead_by)"
+          version() { gh api "repos/$REPO/contents/$LOADER?ref=$1" --jq .content | base64 -d | tr -d '\r\n'; }
+          {
+            echo "## prism-parity pin vs main (report only)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| pin | \`$pin\` |"
+            echo "| main | \`$(gh api "repos/$REPO/commits/main" --jq .sha)\` |"
+            echo "| compare | $status; main has $ahead commit(s) the pin does not |"
+            echo "| loader VERSION | pin $(version "$pin") / main $(version main) |"
+            echo
+            if [ "$ahead" = "0" ]; then
+              echo "Main has nothing the pin lacks. No drift."
+            else
+              echo "### Suites changed on main since the pin"
+              compare '[.files[].filename | select(startswith("suites/")) | split("/")[1]] | unique | .[] | "- `" + . + "`"'
+              if [ "$(compare '.files | length')" -ge 300 ] 2>/dev/null; then
+                echo
+                echo "The compare API lists at most 300 files; this list may be incomplete."
+              fi
+              echo
+              echo "Close this by reviewing those suites against this port and re-pinning conformance/parity.lock. This job does not fail on lag."
+            fi
+          } >> "$out"

@@ -77,7 +77,7 @@ syncBuiltinESMExports();
   assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, sha + '\n'); assert.equal(readFileSync(output, 'utf8'), 'sha=' + sha + '\n');
 });
 
-test('scheduled conformance uses merged main through the separate drift workflow', () => {
+test('scheduled conformance runs the pinned corpus; drift against main is only reported', () => {
   const pinned = readFileSync(new URL('../workflows/conformance.yml', import.meta.url), 'utf8');
   const drift = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(pinned, /^ {2}(schedule|workflow_dispatch):/m);
@@ -85,5 +85,7 @@ test('scheduled conformance uses merged main through the separate drift workflow
   assert.match(drift, /^ {2}schedule:/m);
   assert.match(drift, /^ {2}workflow_dispatch:/m);
   assert.doesNotMatch(drift, /^ {2}pull_request:/m);
-  assert.match(drift, /^ {10}ref: main$/m);
+  assert.doesNotMatch(drift, /^ {10}ref: main$/m);
+  assert.match(drift, /^ {10}ref: \$\{\{ steps\.parity\.outputs\.sha \}\}$/m);
+  assert.match(drift, /compare\/\$pin\.\.\.main/);
 });
