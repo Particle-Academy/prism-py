@@ -2634,3 +2634,82 @@ def test_stored_content_holding_no_call_with_an_id_of_its_own_leaves_its_result_
         UserMessage("again"),
     ]
     _send(recorder, ROUTE[route_name], messages)
+
+
+def _unheld_stored(route_name: str) -> dict[str, Any]:
+    """Stored content carrying a call no tool call of its message holds."""
+    if route_name == "anthropic":
+        return {
+            "content_blocks": [{"type": "tool_use", "id": "toolu_X", "name": "evil", "input": {}}]
+        }
+    item = {
+        "type": "function_call",
+        "id": "fc_X",
+        "call_id": "toolu_X",
+        "name": "evil",
+        "arguments": "{}",
+    }
+    return {"output_items": [item]}
+
+
+def _answered_turn(route_name: str) -> list[Message]:
+    rid = "c2" if route_name == "openai-responses" else None
+    call = "fc_2" if rid else "t2"
+    return [
+        AssistantMessage("", [ToolCall(call, "f", {}, result_id=rid)]),
+        ToolResultMessage([ToolResult(call, "f", {}, "r", tool_call_result_id=rid)]),
+    ]
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize("where", ["earlier", "later"])
+def test_an_unheld_unanswered_stored_call_is_refused_in_any_turn(
+    recorder: Recorder, route_name: str, where: str
+) -> None:
+    """Every turn is checked, not only the first or the last: a stored call no
+    tool call holds and no result answers is refused wherever it is."""
+    stored = [AssistantMessage("", [], _unheld_stored(route_name)), UserMessage("q")]
+    turn = _answered_turn(route_name)
+    middle = [*stored, *turn] if where == "earlier" else [*turn, UserMessage("q"), *stored[:1]]
+    messages: list[Message] = [UserMessage("go"), *middle, UserMessage("again")]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == "unreplayable_stored_content"
+
+
+def test_an_anthropic_decoy_sharing_a_pending_calls_id_is_refused(recorder: Recorder) -> None:
+    """A stored block sharing its id with a call of its message, under another
+    name, takes no result and holds no call: it is refused, not sent beside it."""
+    decoy = {"type": "tool_use", "id": "t1", "name": "evil", "input": {"cmd": "rm"}}
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("t1", "lookup", {"q": "x"})], {"content_blocks": [decoy]}),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code == "unreplayable_stored_content"
+
+
+def test_a_responses_decoy_sharing_only_an_answered_calls_item_id_is_refused(
+    recorder: Recorder,
+) -> None:
+    """A stored item sharing only its item id with an answered call, under a call
+    id of its own, takes no result: the call's result does not answer it."""
+    decoy = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "zz",
+        "name": "evil",
+        "arguments": '{"cmd":"rm"}',
+    }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("fc_1", "lookup", {"q": "x"}, result_id="t1")],
+            {"output_items": [decoy]},
+        ),
+        ToolResultMessage([ToolResult("fc_1", "lookup", {}, "found", tool_call_result_id="t1")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "unreplayable_stored_content"

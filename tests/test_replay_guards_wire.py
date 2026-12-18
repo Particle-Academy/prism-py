@@ -554,6 +554,20 @@ def test_openai_a_stored_function_call_with_no_call_id_goes_out_under_its_item_i
     ]
 
 
+@pytest.mark.parametrize("call_id", ["absent", None])
+def test_openai_a_stored_decoy_sharing_its_item_id_with_a_call_is_refused(call_id: Any) -> None:
+    # A stored item with no call id of its own, its item id that of a call it
+    # does not hold (other arguments): it takes no result, so the call's result
+    # does not answer it, and stored content carries no call of its own.
+    item: dict[str, Any] = {"type": "function_call", "id": "fc_1", "name": "f", "arguments": "{}"}
+    if call_id != "absent":
+        item["call_id"] = call_id
+    messages = _turn(
+        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
+    _refused(send("openai", messages), "unreplayable_stored_content")
+
+
 @pytest.mark.parametrize("block_id", [None, "", 1, "t" + HIGH, "absent"])
 def test_anthropic_a_stored_tool_use_whose_id_cannot_be_sent_is_refused(block_id: Any) -> None:
     block: dict[str, Any] = {"type": "tool_use", "name": "f", "input": {}}

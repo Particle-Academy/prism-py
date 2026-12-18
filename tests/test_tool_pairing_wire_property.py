@@ -17,7 +17,9 @@ Anthropic, judging a result by the id it names:
     the request has that id, the tool_use sent under it has the name and input
     of such a call (never a stored decoy's);
   - no call (by id, name and input) and no result is dropped.
-Both: every function_call or tool_use sent with ``{}`` (no valid argument drawn
+Both: the unanswered calls sent, counted by arguments, never outnumber the
+tool calls made with those arguments, so stored content never carries a call of
+its own; every function_call or tool_use sent with ``{}`` (no valid argument drawn
 here is ``{}``) has an output or tool_result under its id after it; user
 attributes that would rewrite the message are refused with
 ``reserved_message_attribute``; a well-formed conversation is never refused.
@@ -63,6 +65,54 @@ def _every_injection_is_refused(providers: Sequence[str]) -> None:
                 provider,
                 injection,
             )
+
+
+def _canonical(value: Any) -> str:
+    """Arguments as compared on the wire: decoded when sent as JSON text, as sorted JSON."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return "raw:" + value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _unanswered_beyond_made(provider: str, messages: Sequence[Message], body: Any) -> list[str]:
+    """The arguments under which more unanswered calls were sent than tool calls made.
+
+    Reads only the messages handed in and the body sent. A tool call whose
+    arguments are not a mapping may go out as ``{}``, so it counts for that too.
+    """
+    made: dict[str, int] = {}
+    for message in messages:
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                ways = {_canonical(call.arguments)}
+                if not isinstance(call.arguments, dict):
+                    ways.add(_canonical({}))
+                for args in ways:
+                    made[args] = made.get(args, 0) + 1
+    calls: list[tuple[Any, str]] = []
+    answered: set[Any] = set()
+    if provider == "openai":
+        for item in body.get("input", []):
+            if item.get("type") == "function_call":
+                calls.append((item.get("call_id"), _canonical(item.get("arguments"))))
+            elif item.get("type") == "function_call_output":
+                answered.add(item.get("call_id"))
+    else:
+        for turn in body.get("messages", []):
+            content = turn.get("content")
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_use":
+                    calls.append((block.get("id"), _canonical(block.get("input"))))
+                elif block.get("type") == "tool_result":
+                    answered.add(block.get("tool_use_id"))
+    sent: dict[str, int] = {}
+    for call_id, args in calls:
+        if call_id not in answered:
+            sent[args] = sent.get(args, 0) + 1
+    return [args for args, n in sent.items() if n > made.get(args, 0)]
 
 
 def _setting(name: str, fallback: int) -> int:
@@ -437,6 +487,8 @@ def _pair_every_result(seed: int, examples: int) -> None:
             stats["sent"] += 1
             if clean:
                 stats["clean_sent"] += 1
+            for args in _unanswered_beyond_made(provider, messages, out.body):
+                fails.append(f"{at} {provider}: an unanswered call {args} no tool call made")
             if stored_malformed:
                 stats["stored_malformed_sent"] += 1
             if provider == "openai":
