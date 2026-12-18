@@ -198,6 +198,9 @@ class _Call:
     server: bool = False
     #: A stored item or block that holds none of its message's tool calls.
     holds_no_call: bool = False
+    #: Such an entry sharing an id with a tool call of its message: it takes
+    #: no result, so a result beyond that call's is refused as surplus.
+    takes_no_result: bool = False
 
 
 @dataclass
@@ -247,6 +250,8 @@ class _Answering:
     def extend(self, calls: Sequence[_Call]) -> None:
         for call in calls:
             self.calls.append(call)
+            if call.takes_no_result:
+                continue
             if _is_id(call.pairs_as):
                 self._add(self._by_id.setdefault((call.server, call.pairs_as), []), call)
             if _is_id(call.call_id) and not call.server:
@@ -677,9 +682,14 @@ def _stored_items(
         view.appended[index] = appended
 
     held = set(tied.values())
+    shared = {call.pairs_as for call in in_order if _is_id(call.pairs_as)} | {
+        call.call_id for call in in_order if _is_id(call.call_id)
+    }
     for p, _item in items:
         if p not in held:
-            by_position[p].holds_no_call = True
+            entry = by_position[p]
+            entry.holds_no_call = True
+            entry.takes_no_result = entry.pairs_as in shared or entry.call_id in shared
     return in_order + [by_position[p] for p, _item in items if p not in held]
 
 
@@ -753,6 +763,13 @@ def _stored_blocks(
         view.appended[index] = appended
 
     held = set(tied.values())
+    shared = {call.pairs_as for call in in_order if _is_id(call.pairs_as)}
+    for p, _block in blocks:
+        entry = by_position[p]
+        if p not in held and not entry.server and entry.pairs_as in shared:
+            # A client block holding no call, with the id of a call of its
+            # message: it takes no result.
+            entry.holds_no_call = entry.takes_no_result = True
     calls = in_order + [by_position[p] for p, _block in blocks if p not in held]
 
     answering = _Answering(calls) if calls else _answering_message(latest)
