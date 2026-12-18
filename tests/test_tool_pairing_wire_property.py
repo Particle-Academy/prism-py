@@ -47,7 +47,9 @@ from prism.value_objects import ToolCall, ToolResult
 from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
 
 DEFAULT_SEED = 99
-DEFAULT_EXAMPLES = 300
+DEFAULT_EXAMPLES = 400
+#: The fixed seeds CI runs, bounded: each once found a defect, or is the default.
+CI_SEEDS = (99, 2026, 12345, 7)
 
 _T = TypeVar("_T")
 
@@ -131,9 +133,19 @@ def _text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
-    seed = _setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)
-    examples = _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES)
+def _seeds() -> list[int]:
+    """The seed set when given, else every CI seed."""
+    if os.environ.get("PRISM_WIRE_PROPERTY_SEED", "") != "":
+        return [_setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)]
+    return list(CI_SEEDS)
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_openai_and_anthropic_pair_every_result_with_its_own_call(seed: int) -> None:
+    _pair_every_result(seed, _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES))
+
+
+def _pair_every_result(seed: int, examples: int) -> None:
     draw = _Draw(seed)
     rnd, pick = draw.rnd, draw.pick
     stats = dict(
@@ -570,17 +582,25 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         assert stats["injected_refused"] > 0, stats
 
 
-def test_seed_2026_holds_through_conversation_185(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fixed regression: seed 2026's conversation 185 once sent a result
-    carrying arguments under a stored block whose own could not be read."""
-    monkeypatch.setenv("PRISM_WIRE_PROPERTY_SEED", "2026")
-    monkeypatch.setenv("PRISM_WIRE_PROPERTY_EXAMPLES", "186")
-    test_openai_and_anthropic_pair_every_result_with_its_own_call()
+@pytest.mark.parametrize(
+    ("seed", "conversation"),
+    [(2026, 185), (2026, 323), (12345, 379)],
+    ids=["2026-185", "2026-323", "12345-379"],
+)
+def test_a_seed_holds_through_a_conversation_it_once_failed(seed: int, conversation: int) -> None:
+    """Fixed regressions, whatever seeds CI runs: 2026/185 sent a result
+    carrying arguments under a stored block whose own could not be read;
+    2026/323 and 12345/379 a surplus result under a stored block holding no
+    call that shared its id with a call."""
+    _pair_every_result(seed, conversation + 1)
 
 
-def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
-    seed = _setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)
-    examples = _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES)
+@pytest.mark.parametrize("seed", _seeds())
+def test_mistral_and_chat_completions_pair_turn_by_turn(seed: int) -> None:
+    _turn_by_turn(seed, _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES))
+
+
+def _turn_by_turn(seed: int, examples: int) -> None:
     draw = _Draw((seed ^ 0x9E3779B9) & 0xFFFFFFFF)
     rnd = draw.rnd
     turn_ids = ["call_0", "call_1", "call_2", ""]

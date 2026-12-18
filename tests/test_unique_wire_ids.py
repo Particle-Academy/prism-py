@@ -2042,3 +2042,150 @@ def test_an_empty_result_name_places_no_result_where_an_id_repeats(recorder: Rec
     ]
     refused = _refused(recorder, ROUTE["anthropic"], messages)
     assert refused.code == "duplicate_tool_call_id"
+
+
+#: Stored entries holding no call that share an id with a call of their
+#: message: they take no result, so a surplus result is a count mismatch.
+SHARED_ID_DECOYS: list[dict[str, Any]] = [
+    {
+        "id": "core-anthropic-stored-block-holding-no-call-takes-no-result",
+        "title": "a stored tool_use block holding no call, sharing its id with the call of its message, takes no result: the surplus result is refused",
+        "provider": "anthropic",
+        "messages": [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "name": "g", "arguments": {"q": 1}}],
+                "content_blocks": [
+                    {"type": "tool_use", "id": "b", "name": "g", "input": {"q": 1}},
+                    {"type": "tool_use", "id": "b", "name": "g", "input": {"d": 1}},
+                ],
+            },
+            {
+                "role": "tool_results",
+                "results": [
+                    {"id": "b", "name": "g", "content": "first"},
+                    {"id": "b", "name": "g", "content": "second"},
+                ],
+            },
+            {"role": "user", "content": "again"},
+        ],
+        "expected": {"refused": "duplicate_tool_call_id"},
+    },
+    {
+        "id": "core-anthropic-stored-record-and-decoy-take-one-result",
+        "title": "a malformed call held by its exact record beside a readable block holding no call with its id: the surplus result is refused",
+        "provider": "anthropic",
+        "messages": [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "name": "g", "arguments": "{bad"}],
+                "content_blocks": [
+                    {"type": "tool_use", "id": "b", "name": "g", "input": "{bad"},
+                    {"type": "tool_use", "id": "b", "name": "g", "input": {"d": 1}},
+                ],
+            },
+            {
+                "role": "tool_results",
+                "results": [
+                    {"id": "b", "name": "g", "content": "first"},
+                    {"id": "b", "name": "g", "content": "second"},
+                ],
+            },
+            {"role": "user", "content": "again"},
+        ],
+        "expected": {"refused": "duplicate_tool_call_id"},
+    },
+    {
+        "id": "core-responses-stored-item-holding-no-call-takes-no-result",
+        "title": "a stored function_call holding no call, sharing its call id with the call of its message, takes no result: the surplus result is refused",
+        "provider": "openai-responses",
+        "messages": [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "fc", "name": "g", "arguments": {"q": 1}, "call_id": "c"}],
+                "output_items": [
+                    {
+                        "type": "function_call",
+                        "id": "fc",
+                        "call_id": "c",
+                        "name": "g",
+                        "arguments": '{"q":1}',
+                    },
+                    {
+                        "type": "function_call",
+                        "id": "fc2",
+                        "call_id": "c",
+                        "name": "g",
+                        "arguments": '{"d":1}',
+                    },
+                ],
+            },
+            {
+                "role": "tool_results",
+                "results": [
+                    {"id": "fc", "name": "g", "call_id": "c", "content": "first"},
+                    {"id": "fc", "name": "g", "call_id": "c", "content": "second"},
+                ],
+            },
+            {"role": "user", "content": "again"},
+        ],
+        "expected": {"refused": "duplicate_tool_call_id"},
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "vector", SHARED_ID_DECOYS, ids=[vector["id"] for vector in SHARED_ID_DECOYS]
+)
+def test_a_stored_entry_holding_no_call_takes_no_result_where_a_call_has_its_id(
+    recorder: Recorder, vector: dict[str, Any]
+) -> None:
+    refused = _refused(recorder, ROUTE[vector["provider"]], _core_messages(vector["messages"]))
+    assert refused.code == vector["expected"]["refused"]
+
+
+def test_a_stored_block_holding_no_call_whose_id_no_call_has_still_takes_its_result(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("b", "g", {"q": 1})],
+            {
+                "content_blocks": [
+                    {"type": "tool_use", "id": "b", "name": "g", "input": {"q": 1}},
+                    {"type": "tool_use", "id": "z", "name": "g", "input": {"d": 1}},
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("b", "g", {}, "first"), ToolResult("z", "g", {}, "z")]),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["anthropic"], messages)
+    assert [entry for entry in _sent(body, "anthropic") if entry[0] == "result"] == [
+        ("result", "b", "first"),
+        ("result", "z", "z"),
+    ]
+
+
+def test_responses_calls_with_no_item_id_and_a_call_id_repeated_across_steps_are_sent(
+    recorder: Recorder,
+) -> None:
+    """A result with no id and a call id pairs by its call id; a call id used
+    in an earlier step is renamed, not refused."""
+    messages: list[Message] = [UserMessage("go")]
+    for step in range(2):
+        messages += [
+            AssistantMessage("", [ToolCall("", "f", {"q": step}, result_id="c")]),
+            ToolResultMessage([ToolResult("", "f", {}, f"r{step}", tool_call_result_id="c")]),
+            UserMessage(f"again {step}"),
+        ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+    calls = _function_calls(body)
+    assert [item["call_id"] for item in calls] == ["c", "c_1"]
+    assert all("id" not in item for item in calls), calls
+    assert _outputs(body) == {"r0": "c", "r1": "c_1"}
