@@ -381,12 +381,12 @@ def _openai_items(outcome: Any, item_type: str) -> list[dict[str, Any]]:
     return [item for item in outcome.body["input"] if item.get("type") == item_type]
 
 
-def test_openai_a_call_without_a_result_id_goes_out_under_its_own_id_as_both_ids() -> None:
-    # Its item id is kept, and its call id is its own id: the two stay equal.
+def test_openai_a_call_without_a_result_id_goes_out_under_its_own_id_as_its_call_id() -> None:
+    # Its own id is its call id, and it has no item id of the provider's.
     outcome = send("openai", _turn([_call("call_1")], [_result("call_1")]))
     (call,) = _openai_items(outcome, "function_call")
     (output,) = _openai_items(outcome, "function_call_output")
-    assert call["id"] == "call_1"
+    assert "id" not in call
     assert call["call_id"] == "call_1"
     assert output["call_id"] == "call_1"
 
@@ -434,7 +434,7 @@ SENT_UNDER_A_DERIVED_ID: list[tuple[str, list[Message], list[tuple[Any, Any, Any
             [_result("a"), ToolResult("b", "f", {"q": 2}, "r")],
         ),
         [
-            ("function_call", "a", "a"),
+            ("function_call", None, "a"),
             ("function_call", "b", "a_1"),
             ("function_call_output", None, "a"),
             ("function_call_output", None, "a_1"),

@@ -1,10 +1,6 @@
-"""Tool output carries no cache marks on ANY provider.
+"""Tool output is data on every provider: it carries no cache marks.
 
-A gateway that speaks OpenAI's wire format (OpenRouter, Requesty) honours a
-``cache_control`` on a content part for an Anthropic model, and a Chat
-Completions or Mistral tool message carries the tool's result as returned. So
-a tool returning content parts that hold marks would place breakpoints the
-caller never asked for. Every assertion reads the request SENT.
+Every assertion reads the request sent.
 """
 
 from __future__ import annotations
@@ -344,9 +340,8 @@ def test_a_tool_result_added_with_add_message_is_stripped(recorder: Recorder) ->
         request.messages.append(_marked_result())  # type: ignore[attr-defined]
 
 
-# The tuple is a copy, but the tool output inside it is the caller's object:
-# a mark written INTO that output after the build must be stripped too, one
-# level down. The strip has to see the output as it is when it is sent.
+# A write after the build does not reach the request: tool output is read as
+# it is when it is sent.
 def _clean_result(output: dict[str, Any]) -> list[Message]:
     return [*_start(), ToolResultMessage([ToolResult("call_1", "lookup", {}, output)])]
 
@@ -392,8 +387,8 @@ def test_a_mark_written_into_output_the_request_handed_out_is_not_sent(
 
 # ---------------------------------------------------------------------------
 # The tool_output line is PHP's (particle-academy/prism #213), byte for byte:
-# one per tool result, naming its block type and tool call id JSON-escaped, so
-# an id a model or tool chose cannot break or forge a log line. The vectors
+# one per tool result, naming its block type and tool call id JSON-escaped: the
+# line escapes the id. The vectors
 # were written by PHP's own report() and are stored as hex.
 #
 # An invalid UTF-8 byte, which PHP holds as is and logs as U+FFFD
@@ -623,8 +618,8 @@ def test_string_tool_output_is_sent_as_the_text_it_is(
     assert _stripped_lines(caplog) == []
 
 
-# Review a69e092 on dc1e538, P1: messages set as a deque or any other sequence
-# are stored as a tuple and stripped like a list.
+# Messages set as a deque or any other sequence are stored as a tuple and
+# stripped like a list.
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
 @pytest.mark.parametrize("kind", ["deque", "list-subclass", "sequence", "generator"])
 def test_messages_of_any_iterable_kind_are_stripped(
@@ -664,9 +659,7 @@ def test_messages_of_any_iterable_kind_are_stripped(
     assert len(request.dropped_cache_marks()) == 1
 
 
-# Review a69e092 on dc1e538, P2: a check that reads tool output and an encode
-# that reads it AGAIN can be told two different things. The strip reads each
-# value once, into a plain copy, and the copy is what is sent.
+# Tool output is read once; the copy is what is sent.
 _CHAT_ROUTES = [route for route in ROUTES if route[4] is CHAT_OK]
 
 
@@ -721,9 +714,7 @@ def _flipping_result(clean: int) -> ToolResult:
 
 @pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
 @pytest.mark.parametrize("mode", ["text", "stream"])
-def test_a_tool_result_list_that_turns_marked_on_a_later_read_gets_no_mark_through(
-    recorder: Recorder, route: Any, mode: str
-) -> None:
+def test_a_tool_result_list_is_read_once(recorder: Recorder, route: Any, mode: str) -> None:
     for clean in range(1, 9):
         body = _send_mode(recorder, route, _flipping_list(clean), mode)
         assert _marks(body) == 0, f"clean for {clean}"
@@ -731,16 +722,14 @@ def test_a_tool_result_list_that_turns_marked_on_a_later_read_gets_no_mark_throu
 
 @pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
 @pytest.mark.parametrize("mode", ["text", "stream"])
-def test_a_result_that_turns_marked_on_a_later_read_gets_no_mark_through(
-    recorder: Recorder, route: Any, mode: str
-) -> None:
+def test_a_tool_result_is_read_once(recorder: Recorder, route: Any, mode: str) -> None:
     for clean in range(1, 9):
         body = _send_mode(recorder, route, _conversation(_flipping_result(clean)), mode)
         assert _marks(body) == 0, f"clean for {clean}"
 
 
 @pytest.mark.parametrize("route", _CHAT_ROUTES, ids=[route[0] for route in _CHAT_ROUTES])
-def test_a_mapping_that_hides_its_mark_from_overridable_reads_gets_none_through(
+def test_a_mapping_tool_result_is_read_once_through_its_own_items(
     recorder: Recorder, route: Any
 ) -> None:
     # What JSON sends is the mapping's own items, whatever its methods say.
@@ -768,11 +757,9 @@ def test_a_mapping_that_hides_its_mark_from_overridable_reads_gets_none_through(
         assert _marks(body) == 0, output
 
 
-# Review a69e092 on dc1e538, P3: a stream's report must be computed by the
-# same read its body is built from. Python builds a stream's body when
-# as_stream() is called, so the read there is the one that strips AND reports:
-# a mark present then is stripped and reported, and one written after it is in
-# neither the body nor the report.
+# Tool output is read once; the copy is what is sent. A stream's body is built
+# when as_stream() is called: a mark present then is stripped and reported, and
+# one written after it is in neither the body nor the report.
 @pytest.mark.parametrize("route", ROUTES, ids=[route[0] for route in ROUTES])
 def test_a_stream_reports_what_its_body_was_built_without(
     recorder: Recorder, route: Any, caplog: pytest.LogCaptureFixture
@@ -809,9 +796,9 @@ def test_a_stream_reports_what_its_body_was_built_without(
 
 
 # ---------------------------------------------------------------------------
-# Tool output that refers to itself is refused as PHP refuses it
-# (ToolOutputMarks::MAX_DEPTH, 480; invalid_tool_output), before anything is
-# sent; a value shared many times over is copied once per walk.
+# Self-referring output is refused, as PHP refuses it (ToolOutputMarks::
+# MAX_DEPTH, 480; invalid_tool_output), before anything is sent; a value shared
+# many times over is copied once per walk.
 # ---------------------------------------------------------------------------
 
 _MISTRAL = next(each for each in ROUTES if each[0] == "mistral")
@@ -1050,8 +1037,8 @@ def test_a_shared_value_is_copied_afresh_on_every_read() -> None:
     assert len(request.dropped_cache_marks()) == 2
 
 
-# Ruling on the hook: "once per tool result" is the LOG LINE only. What a send
-# says it dropped is always complete for that send.
+# "Once per tool result" is the log line only. What a send says it dropped is
+# always complete for that send.
 def test_what_a_send_dropped_is_complete_after_the_messages_were_read(
     recorder: Recorder, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1132,9 +1119,8 @@ def test_the_line_escapes_the_set_in_the_type(name: str) -> None:
         ), hex(codepoint)
 
 
-# An id holding a lone surrogate is no Unicode text, and a decoder that
-# replaces it reads two different such ids as one; refused with
-# prism-ts's code and message before anything is sent, on every provider.
+# An id holding a lone surrogate is refused before sending, with prism-ts's code
+# and message, on every provider.
 _HIGH = chr(0xD800)
 _LOW = chr(0xDCFF)
 
@@ -1220,12 +1206,9 @@ def test_a_replayed_block_id_holding_a_lone_surrogate_is_refused(
     assert recorder.requests == []
 
 
-# Whether a replayed block is tool output (and so has its marks
-# stripped) must not turn on an exact-case suffix. A decoder that binds
-# `type` without regard to case or separators reads `Web_Search_Tool_Result`
-# as a tool result whose mark was never stripped. Stored content that more than
-# one decoder reading could give is refused before anything is sent, with
-# prism-ts's code and message, as particle-academy/prism refuses it.
+# A block type must be one plain lower-case name. Stored content that can be
+# read more than one way is refused before anything is sent, with prism-ts's
+# code and message, as particle-academy/prism refuses it.
 _UNREPLAYABLE = (
     "Stored provider content in this request could be read as something other than what"
     " was checked (a key differing from another only in case or form, a type that is not"
@@ -1375,7 +1358,7 @@ def test_a_replayed_openai_item_a_decoder_could_read_otherwise_is_refused(
     _assert_unreplayable(recorder, refused)
 
 
-# Sweep: the replay rules that run BEFORE the type check (which server tool
+# The replay rules that run before the type check (which server tool
 # use a fallback keeps, by a `*_tool_result` suffix; which blocks ahead of a
 # fallback are dropped, by exact type) must not let a variant through either.
 # A variant is never dropped by them, so it is still checked, and refused.
@@ -1417,8 +1400,7 @@ def test_a_variant_type_is_refused_whatever_the_replay_rules_ahead_of_it_decide(
 # point is refused; (b) two keys equal once A-Z alone is lower-cased are
 # refused; (c) an ASCII key whose A-Z-lower-cased form is a structural key
 # without being it is refused. No Unicode fold: there is no list of the folds
-# decoders use (Java reads a dotless i key as "ID" ignoring case), so none is
-# guessed at.
+# decoders use, so none is guessed at.
 _NON_ASCII_KEYS = {
     "dotless i": "\u0131d",
     "Kelvin sign": "\u212aind",
@@ -1617,9 +1599,8 @@ def test_a_cache_control_inside_a_replayed_tool_use_input_is_sent_as_it_is(
     assert json.dumps(blocks[0]["input"]) == json.dumps(tool_input)
 
 
-# One fixture, byte-identical in particle-academy/prism, prism-ts, prism-py and
-# prism-parity: the structural key set, the positions each language checks, and
-# the vectors, so the three cannot drift apart.
+# A shared fixture, pinned by hash: the structural key set, the positions each
+# language checks, and the vectors.
 _KEYS_FIXTURE = Path(__file__).parent / "fixtures" / "stored-content-keys.json"
 _KEYS_SHA256 = "93945290ea2a19ccb8809354808a4e4608a9dee92f226dcb7d6e4ce17e104205"
 

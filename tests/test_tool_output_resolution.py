@@ -1,12 +1,8 @@
 """Tool output the JSON encoder resolves is walked as the encoder resolves it.
 
-``canonical.normalize`` sends an object with ``to_dict()`` as what that
-returns. A walk that did not resolve it as well would never see a
-``cache_control`` inside it, and the encoder would put it on the wire, live and
-unlogged (a pandas ``DataFrame.to_dict()`` with a ``cache_control`` column is
-enough). Both now read one resolver, ``canonical.json_form``, and what the walk
-returns holds nothing left to resolve, so the encoder sends exactly what was
-walked. The property test below holds them to that on generated values.
+The walk and the encoder read one resolver, ``canonical.json_form``, so what is
+walked is what is sent. The property test below holds them to that on
+generated values.
 """
 
 from __future__ import annotations
@@ -128,7 +124,7 @@ def test_to_dict_is_asked_once_per_walk_however_often_the_object_is_held(
 def test_a_chain_many_objects_share_is_resolved_once_in_linear_time() -> None:
     # 2,000 objects each resolving into the same 478-long chain: each link is
     # asked once, and the walk does not compare every link against every
-    # other (that was quadratic per object, and per object again).
+    # other.
     tail: Any = Row({"a": 1})
     links = [tail]
     for _ in range(477):

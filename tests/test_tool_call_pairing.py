@@ -249,7 +249,7 @@ def test_a_contradicting_result_is_refused_with_the_duplicate_message(recorder: 
 
 
 def test_an_unresolved_result_is_refused_naming_no_id(recorder: Recorder) -> None:
-    case = next(c for c in CASES if c["name"].startswith("c5c_"))
+    case = next(c for c in CASES if c["name"] == "responses_result_names_call_but_other_result_id")
     provider, model, config, reply = ROUTES[case["provider"]]
     recorder.reply = reply
     with pytest.raises(PrismError) as raised:

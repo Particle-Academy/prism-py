@@ -90,7 +90,8 @@ def test_a_call_with_no_result_id_and_its_result_are_sent_under_the_call_id(
         ("function_call", "call_9"),
         ("function_call_output", "call_9"),
     ]
-    assert items[0]["id"] == "call_9"
+    # Its own id is its call id: no item id of the provider's is sent.
+    assert "id" not in items[0]
 
 
 def test_a_call_with_a_result_id_keeps_it(sent: list[HttpRequest]) -> None:
@@ -134,9 +135,9 @@ def test_a_repeated_call_with_no_result_id_is_paired_under_its_wire_id(
     items = _tool_items(_input(sent, messages))
 
     assert [(item.get("id"), item["call_id"]) for item in items] == [
-        ("c1", "c1"),
         (None, "c1"),
-        ("c1_1", "c1_1"),
+        (None, "c1"),
+        (None, "c1_1"),
         (None, "c1_1"),
     ]
 

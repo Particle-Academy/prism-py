@@ -395,16 +395,17 @@ def _responses_complete() -> dict[str, Any]:
 
 
 def _responses_check(calls: list[ToolCall], expected: int) -> dict[str, Any]:
-    """A Responses call received with no item id gets a minted one, as its call
-    id is minted when missing: distinct ids, so parallel calls stay apart."""
-    ids = [call.id for call in calls]
-    assert len(ids) == expected
-    assert all(re.fullmatch(f"openai_{ULID}", each) for each in ids), ids
-    assert len(set(ids)) == len(ids)
+    """A Responses call received with no item id goes by its call id, minted when
+    missing: distinct ids, so parallel calls stay apart, and no item id."""
+    assert len(calls) == expected
     call_ids = [call.result_id for call in calls]
     assert all(isinstance(each, str) and each for each in call_ids), call_ids
     assert len(set(call_ids)) == len(call_ids)
-    return _replayed("openai-responses", calls)
+    assert [call.id for call in calls] == call_ids
+    assert [call.provider_item_id for call in calls] == [None] * expected
+    body = _replayed("openai-responses", calls)
+    assert all("id" not in item for item in _function_calls(body))
+    return body
 
 
 def _function_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -420,17 +421,14 @@ def _outputs(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("delivery", ["complete", "streamed"])
-def test_parallel_responses_calls_with_no_item_id_get_distinct_minted_ids(delivery: str) -> None:
+def test_parallel_responses_calls_with_no_item_id_go_by_their_call_ids(delivery: str) -> None:
     frames = _responses_streamed_of([dict(item) for item in RESPONSES_ITEMS])
     calls = _received("openai-responses", delivery, _responses_complete(), frames)
     body = _responses_check(calls, 2)
 
-    assert [call.result_id for call in calls] == ["c1", "c2"]
+    assert [(call.id, call.result_id) for call in calls] == [("c1", "c1"), ("c2", "c2")]
     sent = _function_calls(body)
-    assert [(item["id"], item["call_id"]) for item in sent] == [
-        (calls[0].id, "c1"),
-        (calls[1].id, "c2"),
-    ]
+    assert [item["call_id"] for item in sent] == ["c1", "c2"]
     # Each answered separately, each result on its own call.
     assert _outputs(body) == {"ok 0": "c1", "ok 1": "c2"}
 
@@ -453,7 +451,7 @@ def test_parallel_responses_calls_with_no_ids_at_all_stay_apart(delivery: str) -
 
     assert all(re.fullmatch(f"openai_{ULID}", call.result_id or "") for call in calls)
     sent = _function_calls(body)
-    assert [item["id"] for item in sent] == [call.id for call in calls]
+    assert [item["call_id"] for item in sent] == [call.result_id for call in calls]
     assert _outputs(body) == {"ok 0": calls[0].result_id, "ok 1": calls[1].result_id}
 
 
@@ -471,7 +469,7 @@ def test_a_responses_call_with_no_call_id_gets_a_minted_one(call_id: str | None)
     body = _responses_check(calls, 1)
 
     assert re.fullmatch(f"openai_{ULID}", calls[0].result_id or "")
-    assert calls[0].result_id != calls[0].id
+    assert calls[0].id == calls[0].result_id
     outputs = [i["call_id"] for i in body["input"] if i.get("type") == "function_call_output"]
     assert outputs == [calls[0].result_id]
 
@@ -529,3 +527,94 @@ def test_a_streamed_anthropic_call_with_no_id_gets_a_minted_one() -> None:
     )
     calls = _received("anthropic", "streamed", None, frames)
     _check("anthropic", calls, f"anthropic_{ULID}", 2)
+
+
+# ---------------------------------------------------------------------------
+# An id that is not text is minted, and one minted id is the call's everywhere
+# ---------------------------------------------------------------------------
+
+
+def _one_call(route: str, given_id: Any) -> list[dict[str, Any]]:
+    """One tool call, in the route's received form, under this id."""
+    if route == "openai-responses":
+        return [
+            {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": given_id,
+                "name": "p",
+                "arguments": '{"q":1}',
+            }
+        ]
+    if route == "anthropic":
+        return [{"type": "tool_use", "id": given_id, "name": "p", "input": {"q": 1}}]
+    return [{"id": given_id, "type": "function", "function": {"name": "p", "arguments": '{"q":1}'}}]
+
+
+def _model_id(route: str, call: ToolCall) -> Any:
+    return call.result_id if route == "openai-responses" else call.id
+
+
+@pytest.mark.parametrize("delivery", ["complete", "streamed"])
+@pytest.mark.parametrize("given_id", [5, 0, 5.0, True, ["c"], {"id": "c"}], ids=repr)
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_an_id_that_is_not_text_is_minted_and_never_written_as_text(
+    route: str, given_id: Any, delivery: str
+) -> None:
+    complete, streamed = _vector_bodies(route, _one_call(route, given_id))
+    calls = _received(route, delivery, complete, streamed)
+
+    assert len(calls) == 1
+    minted = _model_id(route, calls[0])
+    assert isinstance(minted, str)
+    assert minted != str(given_id)
+    pattern = "[0-9A-Za-z]{9}" if route == "mistral" else f"{ROUTES[route][0]}_{ULID}"
+    assert re.fullmatch(pattern, minted), minted
+
+
+def _assistant_ids(route: str, messages: list[Message]) -> list[Any]:
+    return [
+        _model_id(route, call)
+        for message in messages
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+
+
+@pytest.mark.parametrize("given_id", [None, "", 7], ids=["missing", "empty", "number"])
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_one_minted_id_is_the_calls_in_the_response_its_steps_and_its_replay(
+    route: str, given_id: Any
+) -> None:
+    complete, _streamed = _vector_bodies(route, _one_call(route, given_id))
+    provider, config = ROUTES[route]
+    response = (
+        Prism.text()
+        .using(provider, "m", {**config, "transport": Transport(complete)})
+        .with_prompt("go")
+        .as_text()
+    )
+
+    minted = _model_id(route, response.tool_calls[0])
+    assert [_model_id(route, call) for call in response.tool_calls] == [minted]
+    assert [_model_id(route, c) for step in response.steps for c in step.tool_calls] == [minted]
+    assert set(_assistant_ids(route, response.messages)) <= {minted}
+
+    sent_calls, sent_results = _sent_ids(route, _replayed(route, list(response.tool_calls)))
+    assert sent_calls == [minted]
+    assert sent_results == [minted]
+
+
+@pytest.mark.parametrize("given_id", [None, "", 7], ids=["missing", "empty", "number"])
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_one_minted_id_is_the_streamed_calls_in_its_event_and_its_replay(
+    route: str, given_id: Any
+) -> None:
+    _complete, streamed = _vector_bodies(route, _one_call(route, given_id))
+    calls = _received(route, "streamed", None, streamed)
+
+    assert len(calls) == 1
+    minted = _model_id(route, calls[0])
+    sent_calls, sent_results = _sent_ids(route, _replayed(route, calls))
+    assert sent_calls == [minted]
+    assert sent_results == [minted]

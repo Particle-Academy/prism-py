@@ -1,7 +1,7 @@
 {
  "cases": [
   {
-   "name": "c1a_responses_reasoning_regroup_distinct_item_ids",
+   "name": "responses_reasoning_regroup_distinct_item_ids",
    "provider": "openai",
    "messages": [
     {
@@ -131,7 +131,7 @@
    }
   },
   {
-   "name": "c1b_responses_reasoning_regroup_same_ids",
+   "name": "responses_reasoning_regroup_same_ids",
    "provider": "openai",
    "messages": [
     {
@@ -261,7 +261,7 @@
    }
   },
   {
-   "name": "c1c_anthropic_stored_blocks_reverse_of_tool_calls",
+   "name": "anthropic_stored_blocks_reverse_of_tool_calls",
    "provider": "anthropic",
    "messages": [
     {
@@ -378,7 +378,7 @@
    }
   },
   {
-   "name": "c2a_responses_stored_nocall_item_repeated",
+   "name": "responses_stored_nocall_item_repeated",
    "provider": "openai",
    "messages": [
     {
@@ -498,7 +498,7 @@
    }
   },
   {
-   "name": "c2b_anthropic_stored_nocall_block_repeated",
+   "name": "anthropic_stored_nocall_block_repeated",
    "provider": "anthropic",
    "messages": [
     {
@@ -636,7 +636,7 @@
    }
   },
   {
-   "name": "c3a_anthropic_server_tool_repeated",
+   "name": "anthropic_server_tool_repeated",
    "provider": "anthropic",
    "messages": [
     {
@@ -779,7 +779,7 @@
    }
   },
   {
-   "name": "c3b_anthropic_server_tool_reuses_client_call_id",
+   "name": "anthropic_server_tool_reuses_client_call_id",
    "provider": "anthropic",
    "messages": [
     {
@@ -909,7 +909,7 @@
    }
   },
   {
-   "name": "c4a_responses_stored_item_id_vs_appended_call_id_appended_first",
+   "name": "responses_stored_item_id_vs_appended_call_id_appended_first",
    "provider": "openai",
    "messages": [
     {
@@ -1011,7 +1011,7 @@
    }
   },
   {
-   "name": "c4b_responses_stored_item_id_vs_appended_call_id_held_first",
+   "name": "responses_stored_item_id_vs_appended_call_id_held_first",
    "provider": "openai",
    "messages": [
     {
@@ -1113,7 +1113,7 @@
    }
   },
   {
-   "name": "c4c_responses_two_stored_items_id_equals_other_call_id",
+   "name": "responses_two_stored_items_id_equals_other_call_id",
    "provider": "openai",
    "messages": [
     {
@@ -1224,7 +1224,7 @@
    }
   },
   {
-   "name": "c5a_responses_result_with_result_id_no_call",
+   "name": "responses_result_with_result_id_no_call",
    "provider": "openai",
    "messages": [
     {
@@ -1248,7 +1248,7 @@
    }
   },
   {
-   "name": "c5b_responses_result_without_result_id_no_call",
+   "name": "responses_result_without_result_id_no_call",
    "provider": "openai",
    "messages": [
     {
@@ -1271,7 +1271,7 @@
    }
   },
   {
-   "name": "c5c_responses_result_names_call_but_other_result_id",
+   "name": "responses_result_names_call_but_other_result_id",
    "provider": "openai",
    "messages": [
     {
@@ -1310,7 +1310,7 @@
    }
   },
   {
-   "name": "c5d_responses_late_result_for_earlier_turn",
+   "name": "responses_late_result_for_earlier_turn",
    "provider": "openai",
    "messages": [
     {
@@ -1383,7 +1383,7 @@
    }
   },
   {
-   "name": "c5e_chat_result_no_call",
+   "name": "chat_result_no_call",
    "provider": "openai-chat",
    "messages": [
     {
@@ -1406,7 +1406,7 @@
    }
   },
   {
-   "name": "c4d_responses_stored_item_plus_appended_call_no_results",
+   "name": "responses_stored_item_plus_appended_call_no_results",
    "provider": "openai",
    "messages": [
     {
@@ -1452,7 +1452,7 @@
    }
   },
   {
-   "name": "c6_responses_item_id_equals_call_id_first_use",
+   "name": "responses_item_id_equals_call_id_first_use",
    "provider": "openai",
    "messages": [
     {
@@ -1498,7 +1498,6 @@
       ]
      },
      {
-      "id": "c1",
       "call_id": "c1",
       "type": "function_call",
       "name": "probe",

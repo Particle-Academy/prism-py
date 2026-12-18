@@ -118,7 +118,7 @@ def _decoded_tool_output(body: Any) -> list[Any]:
     return found
 
 
-# -- L1 (b): in tool output, the mark key in any ASCII case goes --------------
+# -- in tool output, the mark key in any ASCII case is removed ----------------
 
 
 @pytest.mark.parametrize("mode", ["text", "stream"])
@@ -153,7 +153,7 @@ def test_a_key_that_only_looks_like_the_mark_key_is_data(recorder: Recorder, rou
         assert json.dumps(lookalike, ensure_ascii=False)[1:-1] in raw or lookalike in raw
 
 
-# -- L1 (a): a top-level case variant on a replayed object is refused ---------
+# -- a top-level case variant on a replayed object is refused -----------------
 
 
 @pytest.mark.parametrize("variant", ["Cache_Control", "CACHE_CONTROL", "cache_Control"])
@@ -195,7 +195,7 @@ def test_a_replayed_output_item_with_the_mark_key_in_another_case_is_refused(
     assert recorder.requests == []
 
 
-# -- L2: a replayed tool result is known by its position ----------------------
+# -- a replayed tool result is known by its position --------------------------
 
 
 def _answers(blocks: list[Any]) -> list[ToolResultMessage]:
@@ -297,7 +297,7 @@ def test_a_tool_use_input_is_never_touched(recorder: Recorder, kind: str) -> Non
     assert json.dumps(sent[0]["input"]) == json.dumps(tool_input)
 
 
-# -- L3: each tool result's output is read once per call ----------------------
+# -- each tool result's output is read once per call --------------------------
 
 
 class _Counted:
@@ -432,7 +432,7 @@ def test_a_block_with_a_tool_use_id_and_no_input_is_all_tool_output(recorder: Re
     ]
 
 
-# -- L3, per SEND: a second send of the same request reads its output again ---
+# -- a second send of the same request reads its output again -----------------
 
 
 @pytest.mark.parametrize("mode", ["text", "stream"])

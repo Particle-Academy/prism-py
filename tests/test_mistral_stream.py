@@ -159,7 +159,7 @@ def test_tool_call_arguments_split_across_chunks_are_assembled_and_flushed_at_th
     assert json.loads(call.tool_call.arguments) == {"city": "Paris"}
 
 
-def test_a_tool_call_with_no_arguments_sends_an_empty_object() -> None:
+def test_a_tool_call_with_no_arguments_streamed_is_malformed() -> None:
     mapper = MistralStreamMapper()
 
     mapper.map(chunk({"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "ping"}}]}))
@@ -168,7 +168,7 @@ def test_a_tool_call_with_no_arguments_sends_an_empty_object() -> None:
     call = next(event for event in events if isinstance(event, ToolCallEvent))
 
     assert call.tool_call is not None
-    assert call.tool_call.arguments == "{}"
+    assert call.tool_call.has_malformed_arguments()
 
 
 def test_a_reasoning_delta_is_joined_rather_than_stringified() -> None:

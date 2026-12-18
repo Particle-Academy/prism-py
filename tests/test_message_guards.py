@@ -1,9 +1,8 @@
 """The message refusals every provider shares, judged at the transport.
 
-A user message's attributes are spread beside its ``role``; one named ``role``
-would make it a system turn no check saw. Anything but a system message among
-the system prompts would be sent as the message it is. Both are refused before
-anything reaches the transport, on every provider and API format.
+Reserved attributes such as role are refused, and so is anything but a system
+message among the system prompts, before anything reaches the transport, on
+every provider and API format.
 """
 
 from __future__ import annotations

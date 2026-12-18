@@ -261,8 +261,8 @@ def test_over_budget_drops_the_automatic_mark_then_the_last_derived_one() -> Non
         )
     )
 
-    # Shapes row 3. Three explicit + one derived + one automatic = five: the
-    # automatic mark goes first, and the derived one stays.
+    # Three explicit + one derived + one automatic = five: the automatic mark
+    # goes first, and the derived one stays.
     assert len(_marks(body)) == 4
     assert "cache_control" not in body
     assert body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
@@ -449,7 +449,7 @@ def test_a_system_message_followed_by_an_assistant_turn_is_sent() -> None:
     [
         # First entry.
         [SystemMessage("ctx"), UserMessage("q")],
-        # BEFORE the newest user message: the layout the plan first drew.
+        # Before the newest user message.
         [UserMessage("q1"), AssistantMessage("a1"), SystemMessage("ctx"), UserMessage("q2")],
         # After an assistant turn.
         [UserMessage("q1"), AssistantMessage("a1"), SystemMessage("ctx")],
@@ -501,7 +501,6 @@ def test_the_capability_answer_matches_what_is_sent() -> None:
 
 
 def test_a_system_message_in_place_with_an_explicit_mark_is_refused() -> None:
-    # Shapes row 14.
     _refused(
         lambda r: r.with_messages(
             [UserMessage("q"), SystemMessage("ctx").with_provider_options(_mark())]
@@ -571,7 +570,6 @@ def test_no_clear_at_leaves_the_configured_beta_untouched() -> None:
 
 @pytest.mark.parametrize("value", ["next_turn", "", "NEXT_USER_MESSAGE", True])
 def test_clear_at_with_another_value_is_refused(value: Any) -> None:
-    # Shapes row 15.
     _refused(
         lambda r: r.with_messages(
             [UserMessage("q"), SystemMessage("ctx").with_provider_options({"clearAt": value})]
@@ -707,17 +705,17 @@ def test_a_stored_message_cannot_name_a_system_role_through_replayed_content() -
     assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
 
 
-# -- the proposed parity rows -------------
+# -- the breakpoint budget, derived marks and hint TTLs ----------------------
 
 
-def test_row_1_five_explicit_message_marks_are_refused() -> None:
+def test_five_explicit_message_marks_are_refused() -> None:
     history: list[Any] = []
     for i in range(5):
         history.extend([UserMessage(f"u{i}").with_provider_options(_mark()), AssistantMessage("a")])
     _refused(lambda r: r.with_messages(history[:-1]), "cache_breakpoint_conflict")
 
 
-def test_row_2_four_explicit_and_one_derived_drops_the_derived() -> None:
+def test_four_explicit_and_one_derived_drops_the_derived() -> None:
     history: list[Any] = []
     for i in range(4):
         history.extend([UserMessage(f"u{i}").with_provider_options(_mark()), AssistantMessage("a")])
@@ -732,7 +730,7 @@ def test_row_2_four_explicit_and_one_derived_drops_the_derived() -> None:
 @pytest.mark.parametrize(
     ("ttl", "wire"), [("3600", "1h"), ("1h", "1h"), ("300", None), ("5m", None)]
 )
-def test_row_16_a_hint_ttl_is_normalised(ttl: str, wire: str | None) -> None:
+def test_a_hint_ttl_is_normalised(ttl: str, wire: str | None) -> None:
     body = _send(
         lambda r: r.with_messages(
             [UserMessage("settled").with_cache_hint(CacheStability.STABLE, ttl)]
@@ -749,7 +747,7 @@ def test_an_explicit_cache_ttl_is_passed_through_as_written() -> None:
     assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
-def test_row_19_no_derived_tag_reaches_the_body() -> None:
+def test_no_derived_tag_reaches_the_body() -> None:
     from prism.providers.anthropic.cache import DerivedMark
     from prism.providers.anthropic.request_body import build_request_body
     from prism.text.request import Request
@@ -793,8 +791,7 @@ def test_every_drop_is_logged_with_kind_location_and_rule(caplog: pytest.LogCapt
 
 
 def test_a_cache_control_key_in_tool_arguments_is_data_not_a_breakpoint() -> None:
-    # A model chose these arguments. Counted as marks, five of them would get
-    # every later replay of the conversation refused.
+    # Replayed marks are not counted toward the budget.
     arguments = {f"k{i}": {"cache_control": {"type": "ephemeral"}} for i in range(5)}
     stored = [{"type": "tool_use", "id": "c1", "name": "t", "input": arguments}]
     history = [
@@ -1033,7 +1030,7 @@ def test_a_cache_api_mark_on_a_turn_ending_in_server_tool_output_stays() -> None
 def test_a_stripped_tool_output_mark_reaches_the_consumer_at_the_tool_result_block(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # The ruling: stripped marks are recorded out of band, counted and REPORTED.
+    # Stripped marks are recorded out of band, counted and reported.
     # The consumer's channel here is the "prism" logger: one record per
     # tool-result block with its count (a tool chooses how many marks it
     # returns, and must not choose how many log lines), named at the block.

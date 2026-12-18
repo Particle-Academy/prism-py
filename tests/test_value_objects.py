@@ -125,9 +125,12 @@ def test_tool_call_decodes_mapping_arguments_unchanged() -> None:
     assert ToolCall("fc", "t", {"a": 1}).decoded_arguments() == {"a": 1}
 
 
-@pytest.mark.parametrize("arguments", ["", "0"])
-def test_falsy_argument_strings_decode_to_no_arguments(arguments: str) -> None:
-    assert ToolCall("fc", "t", arguments).decoded_arguments() == {}
+def test_empty_argument_text_decodes_to_no_arguments() -> None:
+    assert ToolCall("fc", "t", "").decoded_arguments() == {}
+
+
+def test_zero_argument_text_is_no_object() -> None:
+    assert ToolCall("fc", "t", "0").has_malformed_arguments()
 
 
 def test_malformed_arguments_raise_with_a_code() -> None:

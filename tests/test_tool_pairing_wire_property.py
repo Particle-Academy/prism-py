@@ -50,20 +50,20 @@ from prism.value_objects.messages import AssistantMessage, Message, ToolResultMe
 
 DEFAULT_SEED = 99
 DEFAULT_EXAMPLES = 400
-#: The fixed seeds CI runs, bounded: each once found a defect, or is the default.
+#: Pinned seeds: the fixed seeds CI runs, bounded.
 CI_SEEDS = (99, 2026, 12345, 7)
 
 _T = TypeVar("_T")
 
 
-def _every_injection_is_refused(providers: Sequence[str]) -> None:
-    """Each reserved-attribute injection, sent on its own, is refused before sending."""
+def _every_reserved_attribute_is_refused(providers: Sequence[str]) -> None:
+    """Each reserved attribute, sent on its own, is refused before sending."""
     for provider in providers:
-        for injection in INJECTIONS:
-            out = send(provider, [UserMessage("q", [], dict(injection)), UserMessage("end")])
+        for attributes in INJECTIONS:
+            out = send(provider, [UserMessage("q", [], dict(attributes)), UserMessage("end")])
             assert (out.refused, out.requests) == ("reserved_message_attribute", 0), (
                 provider,
-                injection,
+                attributes,
             )
 
 
@@ -642,9 +642,9 @@ def _pair_every_result(seed: int, examples: int) -> None:
         assert stats["clean_sent"] > examples / 4, stats
         assert stats["stored_malformed_sent"] > 0, stats
         assert stats["stored_malformed_refused"] > 0, stats
-    # Drawn injections are rare enough that a seed may draw none: every one is
+    # Drawn reserved attributes are rare enough that a seed may draw none: every one is
     # also sent on its own, so the refusal is covered whatever the seed.
-    _every_injection_is_refused(("openai", "anthropic"))
+    _every_reserved_attribute_is_refused(("openai", "anthropic"))
 
 
 @pytest.mark.parametrize(
@@ -653,10 +653,10 @@ def _pair_every_result(seed: int, examples: int) -> None:
     ids=["2026-185", "2026-323", "12345-379"],
 )
 def test_a_seed_holds_through_a_conversation_it_once_failed(seed: int, conversation: int) -> None:
-    """Fixed regressions, whatever seeds CI runs: 2026/185 sent a result
-    carrying arguments under a stored block whose own could not be read;
-    2026/323 and 12345/379 a surplus result under a stored block holding no
-    call that shared its id with a call."""
+    """Pinned seeds, whatever seeds CI runs. 2026/185: a result carrying
+    arguments under a stored block whose own cannot be read is refused.
+    2026/323 and 12345/379: a surplus result under a stored block holding no
+    call that shares its id with a call is refused."""
     _pair_every_result(seed, conversation + 1)
 
 
@@ -946,4 +946,4 @@ def _turn_by_turn(seed: int, examples: int) -> None:
         assert stats["repeated_in_turn_sent"] > 0, stats
         assert stats["ambiguous_malformed_refused"] > 0, stats
         assert stats["result_ids_sent"] > examples / 4, stats
-    _every_injection_is_refused(("mistral", "chat_completions"))
+    _every_reserved_attribute_is_refused(("mistral", "chat_completions"))

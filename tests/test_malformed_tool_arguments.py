@@ -211,10 +211,10 @@ def test_replays_a_stored_output_item_empty_once_answered() -> None:
         ('{"01":"x"}', False),
         ('{"9223372036854775808":"x"}', False),
         ("{}", False),
-        ("[]", False),
-        ("null", False),
+        ("[]", True),
+        ("null", True),
         ("", False),
-        ("0", False),
+        ("0", True),
     ],
 )
 def test_classifies_arguments(arguments: str, malformed: bool) -> None:
@@ -241,7 +241,7 @@ def test_decoded_arguments_refuses_anything_but_named_values(arguments: Any) -> 
     assert code == "malformed_tool_call_arguments"
 
 
-@pytest.mark.parametrize("arguments", ["", "0", "null", "[]", "{}"])
+@pytest.mark.parametrize("arguments", ["", "{}"])
 def test_decoded_arguments_still_reads_no_arguments(arguments: str) -> None:
     assert ToolCall("c", "weather", arguments).decoded_arguments() == {}
 
@@ -413,8 +413,8 @@ def test_refuses_a_decoded_map_no_request_can_carry(
         (False, True),
         ([1, 2], True),
         ({"0": "x"}, True),
-        (None, False),
-        ([], False),
+        (None, True),
+        ([], True),
     ],
 )
 def test_reads_a_provider_value_by_what_it_is(value: Any, refused: bool, no_network: None) -> None:
@@ -696,6 +696,7 @@ def test_a_response_record_keeps_unusable_arguments_out(no_network: None) -> Non
         "result_id": "call_1",
         "reasoning_id": None,
         "reasoning_summary": None,
+        "provider_item_id": "fc_1",
     }
 
 
