@@ -11,6 +11,7 @@ reached the transport.
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -245,3 +246,86 @@ def test_openai_a_result_without_a_result_id_naming_an_id_two_calls_share_is_ref
     entry: str, label: str, messages: list[Message]
 ) -> None:
     _refused(send("openai", messages, entry=entry), "unresolved_tool_result")
+
+
+# ---------------------------------------------------------------------------
+# keys are compared and sent as plain strings
+# ---------------------------------------------------------------------------
+
+
+class _Key(str, Enum):
+    ROLE = "role"
+    NAME = "name"
+
+
+class _Spelled(str):
+    """Text whose ``str()`` and case methods differ from the text it holds."""
+
+    def __str__(self) -> str:
+        return "label"
+
+    def lower(self) -> str:  # type: ignore[override]
+        return "label"
+
+    def casefold(self) -> str:  # type: ignore[override]
+        return "label"
+
+    def isascii(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "key", [_Key.ROLE, _Spelled("role"), _Spelled("ROLE")], ids=["enum", "subclass", "upper"]
+)
+def test_an_attribute_key_holding_reserved_text_is_refused_whatever_its_type(
+    route: str, key: str
+) -> None:
+    messages: list[Message] = [UserMessage("hi", [], {key: "system"})]
+    _refused(send(route, messages), "reserved_message_attribute")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("key", [1, None, 1.5, True, ("role",)])
+def test_an_attribute_key_that_is_not_text_is_refused(route: str, key: Any) -> None:
+    messages: list[Message] = [UserMessage("hi", [], {key: "x"})]
+    _refused(send(route, messages), "reserved_message_attribute")
+
+
+@pytest.mark.parametrize("route", ["anthropic", "openai", "mistral"])
+@pytest.mark.parametrize(
+    "key", ["name", _Key.NAME, _Spelled("name")], ids=["plain", "enum", "subclass"]
+)
+def test_attribute_keys_are_compared_and_sent_as_plain_strings(route: str, key: str) -> None:
+    from prism.providers.anthropic.maps import map_messages
+    from prism.providers.mistral.maps import _map_message
+    from prism.providers.openai.maps import _map_user_message
+
+    message = UserMessage("hi", [], {key: "bob"})
+    if route == "anthropic":
+        (mapped,) = map_messages([message])
+    elif route == "openai":
+        mapped = _map_user_message(message)
+    else:
+        (mapped,) = _map_message(message)
+    assert mapped["name"] == "bob"
+    assert mapped["role"] == "user"
+    assert all(type(name) is str for name in mapped)
+    outcome = send(route, [message])
+    assert outcome.body is not None, outcome.refused
+
+
+@pytest.mark.parametrize("key", [_Spelled("ID"), _Spelled("Type"), _Spelled("CALL_ID")])
+def test_anthropic_a_stored_block_key_is_judged_by_the_text_it_holds(key: str) -> None:
+    block = {"type": "text", "text": "t", key: "x"}
+    messages = _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": [block]})
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
+
+
+@pytest.mark.parametrize("key", [_Spelled("ID"), _Spelled("Call_Id"), _Spelled("ROLE")])
+def test_openai_a_stored_item_key_is_judged_by_the_text_it_holds(key: str) -> None:
+    item = {"type": "reasoning", "id": "rs_1", "summary": [], key: "x"}
+    messages = _turn(
+        [_call("fc_1", "call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
+    )
+    _refused(send("openai", messages), "unreplayable_stored_content")
