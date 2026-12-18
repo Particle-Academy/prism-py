@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "b1d0243e2b9f1a71f3bc6df28e7ef232152fbb2f6257722597ae5df6b90c4a27"
+VECTORS_SHA256 = "0fafe87014c7c8cf02a7b4dbccd1e3c54d82b612d954ee083b1e22603343d60c"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -2806,3 +2806,159 @@ def test_a_stored_id_that_cannot_be_used_is_refused_before_any_pairing(
     messages: list[Message] = [UserMessage("go"), *middle, UserMessage("again")]
     refused = _refused(recorder, ROUTE[route_name], messages)
     assert refused.code == "invalid_tool_call_id"
+
+
+def _responses_steps(first: ToolCall, second: ToolCall, results: list[ToolResult]) -> list[Message]:
+    return [
+        UserMessage("go"),
+        AssistantMessage("", [first]),
+        ToolResultMessage([results[0]]),
+        AssistantMessage("", [second]),
+        ToolResultMessage([results[1]]),
+        UserMessage("again"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "results"),
+    [
+        (
+            ToolCall("x", "p", {"q": "a"}),
+            ToolCall("y", "p", {"q": "b"}, result_id="x"),
+            [ToolResult("x", "p", {}, "1"), ToolResult("y", "p", {"q": "a"}, "2", "x")],
+        ),
+        (
+            ToolCall("y", "p", {"q": "a"}, result_id="x"),
+            ToolCall("x", "p", {"q": "b"}),
+            [ToolResult("y", "p", {}, "1", "x"), ToolResult("x", "p", {"q": "a"}, "2")],
+        ),
+        (
+            ToolCall("x", "p", {"q": "a"}),
+            ToolCall("y", "other", {"q": "b"}, result_id="x"),
+            [ToolResult("x", "p", {}, "1"), ToolResult("y", "p", {}, "2", "x")],
+        ),
+        (
+            ToolCall("x", "p", {"q": "a"}),
+            ToolCall("y", "p", {"q": "b"}, result_id="x"),
+            [ToolResult("x", "p", {}, "1"), ToolResult("", "p", {"q": "a"}, "2", "x")],
+        ),
+        (
+            ToolCall("x", "p", {"q": "a"}),
+            ToolCall("y", "p", {"q": "b"}, result_id="x"),
+            [ToolResult("x", "p", {}, "1"), ToolResult("x", "p", {"q": "a"}, "2", "x")],
+        ),
+    ],
+    ids=["later names it", "earlier names it", "other name", "result id empty", "result id x"],
+)
+def test_a_responses_call_with_no_call_id_counts_under_its_own_id(
+    recorder: Recorder, first: ToolCall, second: ToolCall, results: list[ToolResult]
+) -> None:
+    """A Responses call with no call id is sent under its own id as its call id,
+    and that call id counts when finding the call ids that repeat."""
+    refused = _refused(
+        recorder, ROUTE["openai-responses"], _responses_steps(first, second, results)
+    )
+    assert refused.code == "duplicate_tool_call_id"
+
+
+def test_a_responses_call_with_no_call_id_is_sent_when_each_result_states_its_own_call(
+    recorder: Recorder,
+) -> None:
+    messages = _responses_steps(
+        ToolCall("x", "p", {"q": "a"}),
+        ToolCall("y", "p", {"q": "b"}, result_id="x"),
+        [ToolResult("x", "p", {}, "1"), ToolResult("y", "p", {"q": "b"}, "2", "x")],
+    )
+    _send(recorder, ROUTE["openai-responses"], messages)
+
+
+def test_a_responses_stored_item_with_no_call_id_is_refused_as_an_invalid_id(
+    recorder: Recorder,
+) -> None:
+    item = {"type": "function_call", "id": "x", "name": "p", "arguments": '{"q":"a"}'}
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [], {"output_items": [item]}),
+        ToolResultMessage([ToolResult("x", "p", {}, "1")]),
+        AssistantMessage("", [ToolCall("y", "p", {"q": "b"}, result_id="x")]),
+        ToolResultMessage([ToolResult("y", "p", {"q": "a"}, "2", "x")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "invalid_tool_call_id"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_ids_and_call_ids_are_counted_apart(recorder: Recorder, route_name: str) -> None:
+    """An id one call of the request has stays uncompared, however many other
+    calls carry it as their call id."""
+    first_rid = "cx" if route_name == "openai-responses" else None
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("x", "p", {"q": "a"}, result_id=first_rid)]),
+        ToolResultMessage([ToolResult("x", "p", {"q": "zz"}, "r", first_rid)]),
+        AssistantMessage("", [ToolCall("a1", "p", {}, result_id="x")]),
+        ToolResultMessage([ToolResult("a1", "p", {}, "1", "x")]),
+        AssistantMessage("", [ToolCall("a2", "p", {}, result_id="x")]),
+        ToolResultMessage([ToolResult("a2", "p", {}, "2", "x")]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)
+
+
+@pytest.mark.parametrize(
+    ("route_name", "stored", "call"),
+    [
+        (
+            "anthropic",
+            {
+                "content_blocks": [
+                    {"type": "server_tool_use", "id": "c1", "name": "web_search", "input": {}},
+                    {"type": "web_search_tool_result", "tool_use_id": "c1", "content": []},
+                ]
+            },
+            ToolCall("c1", "p", {"q": "b"}),
+        ),
+        (
+            "openai-responses",
+            {"output_items": [{"type": "reasoning", "id": "fc_2", "summary": []}]},
+            ToolCall("fc_2", "p", {"q": "b"}, result_id="call_2"),
+        ),
+    ],
+    ids=["provider tool call", "reasoning item"],
+)
+def test_stored_content_that_is_no_client_call_does_not_count_as_a_repeat(
+    recorder: Recorder, route_name: str, stored: dict[str, Any], call: ToolCall
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("x", [], stored),
+        UserMessage("q"),
+        AssistantMessage("", [call]),
+        ToolResultMessage([ToolResult(call.id, "p", {"q": "zzz"}, "r", call.result_id)]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_stored_entry_holding_its_call_is_not_counted_beside_it(
+    recorder: Recorder, route_name: str
+) -> None:
+    """A stored entry holding a call is that call: the id is still had once."""
+    if route_name == "anthropic":
+        stored: dict[str, Any] = {
+            "content_blocks": [{"type": "tool_use", "id": "c1", "name": "p", "input": {"q": "a"}}]
+        }
+        call = ToolCall("c1", "p", {"q": "a"})
+    else:
+        item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "p"}
+        stored = {"output_items": [{**item, "arguments": '{"q":"a"}'}]}
+        call = ToolCall("fc_1", "p", {"q": "a"}, result_id="call_1")
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [call], stored),
+        ToolResultMessage([ToolResult(call.id, "p", {"q": "zzz"}, "r", call.result_id)]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)

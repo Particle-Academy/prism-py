@@ -433,7 +433,7 @@ SENT_UNDER_A_DERIVED_ID: list[tuple[str, list[Message], list[tuple[Any, Any, Any
         "results whose own id is another call's call_id",
         _turn(
             [_call("a", {"q": 1}), _call("b", {"q": 2}, "a")],
-            [_result("a"), _result("b")],
+            [_result("a"), ToolResult("b", "f", {"q": 2}, "r")],
         ),
         [
             ("function_call", "a", "a"),
@@ -523,49 +523,23 @@ def test_openai_a_stored_function_call_whose_ids_cannot_be_sent_is_refused(
     _refused(send("openai", messages), "invalid_tool_call_id")
 
 
-@pytest.mark.parametrize("call_id", ["absent", None])
-def test_openai_a_stored_function_call_with_no_call_id_goes_out_under_its_item_id(
-    call_id: Any,
+@pytest.mark.parametrize("call_id", ["absent", None, ""])
+@pytest.mark.parametrize("item_id", ["fc_0", "fc_1"], ids=["own item id", "decoy item id"])
+def test_openai_a_stored_function_call_with_no_call_id_is_refused(
+    call_id: Any, item_id: str
 ) -> None:
-    item: dict[str, Any] = {"type": "function_call", "id": "fc_0", "name": "f", "arguments": "{}"}
+    # A stored function_call is sent and answered under its call id: with none
+    # it cannot be sent as stored, answered or not, and is refused before any
+    # step is paired, as an id that cannot be used.
+    item: dict[str, Any] = {"type": "function_call", "id": item_id, "name": "f", "arguments": "{}"}
     if call_id != "absent":
         item["call_id"] = call_id
-    # A result answers the stored item by its call id, its item id here:
-    # stored content carries no call of its own that nothing answers.
     messages = _turn(
         [_call("fc_1", result_id="call_1")],
-        [_result("fc_1", "call_1"), _result("x", "fc_0", content="stored")],
+        [_result("fc_1", "call_1"), _result("x", item_id, content="stored")],
         {"output_items": [item]},
     )
-    outcome = send("openai", messages)
-    assert outcome.body is not None, outcome.refused
-    sent = [
-        (i.get("type"), i.get("id"), i.get("call_id"))
-        for i in outcome.body["input"]
-        if str(i.get("type", "")).startswith("function_call")
-    ]
-    # The stored item does not hold the call: it is sent as stored under its
-    # item id, and the call after it under ids of its own.
-    assert sent == [
-        ("function_call", "fc_0", "fc_0"),
-        ("function_call", "fc_1", "call_1"),
-        ("function_call_output", None, "call_1"),
-        ("function_call_output", None, "fc_0"),
-    ]
-
-
-@pytest.mark.parametrize("call_id", ["absent", None])
-def test_openai_a_stored_decoy_sharing_its_item_id_with_a_call_is_refused(call_id: Any) -> None:
-    # A stored item with no call id of its own, its item id that of a call it
-    # does not hold (other arguments): it takes no result, so the call's result
-    # does not answer it, and stored content carries no call of its own.
-    item: dict[str, Any] = {"type": "function_call", "id": "fc_1", "name": "f", "arguments": "{}"}
-    if call_id != "absent":
-        item["call_id"] = call_id
-    messages = _turn(
-        [_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
-    )
-    _refused(send("openai", messages), "unreplayable_stored_content")
+    _refused(send("openai", messages), "invalid_tool_call_id")
 
 
 @pytest.mark.parametrize("block_id", [None, "", 1, "t" + HIGH, "absent"])
