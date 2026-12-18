@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "75d28fe84922fe2e9b8397c900ff05ca9159e799f97141ceae9c0236f581238b"
+VECTORS_SHA256 = "8a2525c69c880a86c251703efaad92c93ba46935f7a41ebdef78db8b381a47f4"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -1212,8 +1212,198 @@ def test_a_stored_block_under_its_calls_id_and_arguments_with_another_name_is_re
     assert refused.code == "unreplayable_stored_content"
 
 
+# ---------------------------------------------------------------------------
+# a call whose arguments cannot be sent, by whether a result answers it and
+# whether a stored entry claims its id
+# ---------------------------------------------------------------------------
+
+#: Stored content beside the call that claims none of its ids.
+UNCLAIMING_LISTS = ["empty", "text", "other_calls"]
+
+
+def _unclaiming(route_name: str, kind: str) -> tuple[list[ToolCall], list[dict[str, Any]]]:
+    """Calls held by the list besides the call under test, and the list."""
+    if kind == "empty":
+        return [], []
+    if kind == "text":
+        if route_name == "anthropic":
+            return [], [{"type": "text", "text": "looking"}]
+        return [], [
+            {
+                "type": "message",
+                "id": "msg_0",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "looking"}],
+            }
+        ]
+    if route_name == "anthropic":
+        return [ToolCall("c0", "p", {"q": "z"})], [
+            {"type": "tool_use", "id": "c0", "name": "p", "input": {"q": "z"}}
+        ]
+    return [ToolCall("fc_0", "p", {"q": "z"}, result_id="call_0")], [
+        {
+            "type": "function_call",
+            "id": "fc_0",
+            "call_id": "call_0",
+            "name": "p",
+            "arguments": '{"q":"z"}',
+        }
+    ]
+
+
+def _claiming(route_name: str, name: str, arguments: Any) -> dict[str, Any]:
+    """A stored call under the id (on Responses, the call id) of the call under test."""
+    if route_name == "anthropic":
+        return {"type": "tool_use", "id": "c1", "name": name, "input": arguments}
+    return {
+        "type": "function_call",
+        "id": "fc_s",
+        "call_id": "call_1",
+        "name": name,
+        "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments),
+    }
+
+
+def _unusable_turn(
+    route_name: str,
+    held: list[ToolCall],
+    stored: list[dict[str, Any]],
+    answered: bool,
+    arguments: str = "]",
+) -> list[Message]:
+    responses = route_name == "openai-responses"
+    call = (
+        ToolCall("fc_1", "p", arguments, result_id="call_1")
+        if responses
+        else ToolCall("c1", "p", arguments)
+    )
+    key = "output_items" if responses else "content_blocks"
+    calls = [*held, call]
+    results = [
+        ToolResult(c.id, "p", {}, f"ok {c.id}", tool_call_result_id=c.result_id)
+        for c in (calls if answered else held)
+    ]
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", tool_calls=calls, additional_content={key: stored}),
+    ]
+    if results:
+        messages.append(ToolResultMessage(results))
+    messages.append(UserMessage("next"))
+    return messages
+
+
+def _sent_calls(route_name: str, body: dict[str, Any]) -> list[tuple[Any, ...]]:
+    if route_name == "openai-responses":
+        return [
+            (item["type"], item.get("call_id"), item.get("arguments"))
+            for item in body["input"]
+            if item.get("type") in ("function_call", "function_call_output")
+        ]
+    return [
+        (block["type"], block.get("id") or block.get("tool_use_id"), block.get("input"))
+        for turn in body["messages"]
+        if isinstance(turn["content"], list)
+        for block in turn["content"]
+        if block.get("type") in ("tool_use", "tool_result")
+    ]
+
+
+@pytest.mark.parametrize("kind", UNCLAIMING_LISTS)
 @pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
-def test_an_appended_call_with_unusable_arguments_is_refused(
+def test_an_answered_call_with_unusable_arguments_no_stored_entry_claims_is_sent_with_none(
+    recorder: Recorder, route_name: str, kind: str
+) -> None:
+    """Sent with no arguments beside its result, whatever else the stored list holds."""
+    held, stored = _unclaiming(route_name, kind)
+    body = _send(recorder, ROUTE[route_name], _unusable_turn(route_name, held, stored, True))
+    sent = _sent_calls(route_name, body)
+    if route_name == "anthropic":
+        assert ("tool_use", "c1", {}) in sent
+        assert sent.index(("tool_result", "c1", None)) > sent.index(("tool_use", "c1", {}))
+    else:
+        assert ("function_call", "call_1", "{}") in sent
+        assert sent.index(("function_call_output", "call_1", None)) > sent.index(
+            ("function_call", "call_1", "{}")
+        )
+
+
+@pytest.mark.parametrize("kind", UNCLAIMING_LISTS)
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_an_unanswered_call_with_unusable_arguments_is_refused(
+    recorder: Recorder, route_name: str, kind: str
+) -> None:
+    held, stored = _unclaiming(route_name, kind)
+    messages = _unusable_turn(route_name, held, stored, False)
+    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
+
+
+#: A stored call claiming the call's id that is not its record: (tool name, arguments).
+NOT_ITS_RECORD = [
+    pytest.param("p", {"q": "a"}, id="same-name-readable-arguments"),
+    pytest.param("other", {"q": "a"}, id="other-name-readable-arguments"),
+    pytest.param("p", "{bad", id="same-name-other-unreadable-text"),
+    pytest.param("other", "{bad", id="other-name-other-unreadable-text"),
+    pytest.param("other", "]", id="other-name-same-unreadable-text"),
+]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])
+@pytest.mark.parametrize(("name", "arguments"), NOT_ITS_RECORD)
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_call_with_unusable_arguments_a_stored_entry_claims_is_refused_as_malformed(
+    recorder: Recorder, route_name: str, name: str, arguments: Any, answered: bool
+) -> None:
+    """Unusable arguments are compared with nothing: the call is refused as itself."""
+    stored = [_claiming(route_name, name, arguments)]
+    messages = _unusable_turn(route_name, [], stored, answered)
+    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_call_with_unusable_arguments_claimed_in_another_message_is_refused(
+    recorder: Recorder, route_name: str
+) -> None:
+    """Any stored entry in the request claiming the call's id is a claim."""
+    responses = route_name == "openai-responses"
+    key = "output_items" if responses else "content_blocks"
+    earlier = (
+        ToolCall("fc_s", "p", {"q": "a"}, result_id="call_1")
+        if responses
+        else ToolCall("c1", "p", {"q": "a"})
+    )
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            tool_calls=[earlier],
+            additional_content={key: [_claiming(route_name, "p", {"q": "a"})]},
+        ),
+        ToolResultMessage(
+            [ToolResult(earlier.id, "p", {}, "ok", tool_call_result_id=earlier.result_id)]
+        ),
+        *_unusable_turn(route_name, [], [], True)[1:],
+    ]
+    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_call_with_unusable_arguments_held_by_its_identical_record_is_sent_with_none(
+    recorder: Recorder, route_name: str
+) -> None:
+    """The same id, tool name and raw text is the provider's own record of the call."""
+    stored = [_claiming(route_name, "p", "]")]
+    body = _send(recorder, ROUTE[route_name], _unusable_turn(route_name, [], stored, True))
+    sent = _sent_calls(route_name, body)
+    if route_name == "anthropic":
+        assert sent == [("tool_use", "c1", {}), ("tool_result", "c1", None)]
+    else:
+        assert sent == [("function_call", "call_1", "{}"), ("function_call_output", "call_1", None)]
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_an_answered_appended_call_with_unusable_arguments_is_sent_with_none(
     recorder: Recorder, route_name: str
 ) -> None:
     rid = "t2" if route_name == "openai-responses" else None
@@ -1249,7 +1439,21 @@ def test_an_appended_call_with_unusable_arguments_is_refused(
             ]
         ),
     ]
-    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
+    sent = _sent_calls(route_name, _send(recorder, ROUTE[route_name], messages))
+    if route_name == "anthropic":
+        assert sent == [
+            ("tool_use", "t1", {"q": "a"}),
+            ("tool_use", "t2", {}),
+            ("tool_result", "t1", None),
+            ("tool_result", "t2", None),
+        ]
+    else:
+        assert sent == [
+            ("function_call", "t1", '{"q":"a"}'),
+            ("function_call", "t2", "{}"),
+            ("function_call_output", "t1", None),
+            ("function_call_output", "t2", None),
+        ]
 
 
 def test_a_responses_call_with_an_empty_item_id_is_sent_without_one(recorder: Recorder) -> None:
@@ -1746,9 +1950,9 @@ def test_a_stored_record_of_a_malformed_call_holds_it_and_is_sent_empty_once_ans
 def test_a_stored_entry_holds_a_malformed_call_only_as_its_exact_record(
     recorder: Recorder, route_name: str, stored_name: str, stored_text: str
 ) -> None:
-    """Another raw text or a {} placeholder holds no malformed call: the call is
-    appended, and refused for its unusable arguments. Under another tool's name
-    the stored entry is not the call's record, and is refused as stored content."""
+    """Another raw text, another tool name or a {} placeholder holds no malformed
+    call, and is compared with nothing: the call is refused for its unusable
+    arguments."""
     stored: dict[str, Any]
     if route_name == "anthropic":
         call = ToolCall("c", "g", "{bad")
@@ -1779,11 +1983,7 @@ def test_a_stored_entry_holds_a_malformed_call_only_as_its_exact_record(
         ToolResultMessage([result]),
         UserMessage("again"),
     ]
-    refused = _refused(recorder, ROUTE[route_name], messages)
-    if stored_name != "g":
-        assert refused.code == "unreplayable_stored_content"
-        return
-    assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
+    assert _refused(recorder, ROUTE[route_name], messages).code == "malformed_tool_call_arguments"
 
 
 def _function_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
