@@ -24,6 +24,7 @@ from prism.providers.wire_ids import (
     apply_stored_ids,
     refuse_repeated_wire_ids,
     refuse_unreplayable_calls,
+    response_item_id,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -50,6 +51,7 @@ __all__ = [
     "map_tool_calls",
     "map_tool_choice",
     "map_tools",
+    "received_function_call",
     "resolve_finish_reason",
 ]
 
@@ -62,6 +64,7 @@ __all__ = [
 def map_messages(
     messages: Sequence[Message],
     system_prompts: Sequence[SystemMessage] = (),
+    continues_response: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the ``input`` array.
 
@@ -80,6 +83,8 @@ def map_messages(
         results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True)),
         WireForm.RESPONSES,
         _refuse_unreadable_stored,
+        # A result naming no call here may answer the response this one continues.
+        continues_response=continues_response,
     )
     conversation = replayable_messages(view.messages)
     stored_ids = [None] * len(system_prompts) + [
@@ -285,9 +290,11 @@ def _replayable_function_call(
 
 
 def _function_call(call: ToolCall) -> dict[str, Any]:
-    # An empty item id is no item id: the key is left out, as input allows.
+    # Only an item id the provider gave is sent; with none the key is left
+    # out, as input allows, and the call goes by its call id.
+    item_id = response_item_id(call)
     return {
-        **({"id": call.id} if isinstance(call.id, str) and call.id != "" else {}),
+        **({"id": item_id} if item_id is not None else {}),
         "call_id": call.result_id,
         "type": "function_call",
         "name": call.name,
@@ -437,18 +444,39 @@ def map_tool_calls(
 ) -> list[ToolCall]:
     """Build tool calls out of the ``function_call`` items of an output list."""
     return [
-        ToolCall(
-            # The item id and the call id, each minted when the provider sent
-            # none: the id is the call's identity, so parallel calls stay apart.
-            id=resolve_tool_call_id(data_get(item, "id"), "openai"),
-            name=data_get(item, "name"),
-            arguments=ToolCall.storable_arguments(data_get(item, "arguments")),
-            result_id=resolve_tool_call_id(data_get(item, "call_id"), "openai"),
+        received_function_call(
+            item,
             reasoning_id=data_get(reasonings, "0.id"),
             reasoning_summary=data_get(reasonings, "0.summary"),
         )
         for item in items
     ]
+
+
+def received_function_call(
+    item: Mapping[str, Any],
+    *,
+    reasoning_id: Any = None,
+    reasoning_summary: Any = None,
+) -> ToolCall:
+    """A received ``function_call`` item as a call, the same on every path.
+
+    The call id results pair by is minted once when the provider sent none.
+    The item id is kept apart, as the provider gave it, and is the call's id;
+    with none the call goes by its call id, and is later sent without one.
+    """
+    call_id = resolve_tool_call_id(data_get(item, "call_id"), "openai")
+    given = data_get(item, "id")
+    item_id = given if isinstance(given, str) and given != "" else None
+    return ToolCall(
+        id=item_id if item_id is not None else call_id,
+        name=data_get(item, "name"),
+        arguments=ToolCall.storable_arguments(data_get(item, "arguments")),
+        result_id=call_id,
+        reasoning_id=reasoning_id,
+        reasoning_summary=reasoning_summary,
+        provider_item_id=item_id,
+    )
 
 
 def map_provider_tool_calls(output: Sequence[Mapping[str, Any]]) -> list[ProviderToolCall]:

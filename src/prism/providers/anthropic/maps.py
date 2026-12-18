@@ -708,7 +708,7 @@ def map_tool_calls(blocks: Sequence[Mapping[str, Any]]) -> list[ToolCall]:
             id=resolve_tool_call_id(data_get(block, "id"), "anthropic"),
             name=data_get(block, "name", ""),
             # An object on the wire, unlike the Responses API's JSON string.
-            arguments=ToolCall.storable_arguments(data_get(block, "input", {})),
+            arguments=ToolCall.storable_arguments(data_get(block, "input")),
         )
         for block in blocks
     ]

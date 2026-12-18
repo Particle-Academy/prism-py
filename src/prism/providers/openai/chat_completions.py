@@ -38,8 +38,15 @@ from prism.providers.minted_ids import resolve_tool_call_id
 from prism.providers.openai.response import validate_response_body
 from prism.providers.prompt_cache import openai_prompt_cache
 from prism.providers.provider_tools import refuse_provider_tools
+from prism.providers.received_calls import refuse_repeated_received_ids
 from prism.providers.support import data_uri
-from prism.providers.wire_ids import WireForm, refuse_repeated_wire_ids, unique_wire_ids
+from prism.providers.wire_ids import (
+    WireForm,
+    WireView,
+    refuse_repeated_wire_ids,
+    refuse_unreplayable_calls,
+    unique_wire_ids,
+)
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 from prism.text.response import Response
@@ -184,8 +191,9 @@ def map_chat_messages(
     """
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
+    conversation, view = _conversation(messages)
 
-    for message in [*system_prompts, *_conversation(messages)]:
+    for message in [*system_prompts, *conversation]:
         if isinstance(message, SystemMessage):
             mapped.append({"role": "system", "content": message.content})
         elif isinstance(message, UserMessage):
@@ -202,6 +210,7 @@ def map_chat_messages(
             raise PrismError.unknown_message_type(type(message).__name__)
 
     refuse_repeated_wire_ids(mapped)
+    refuse_unreplayable_calls(view)
     return mapped
 
 
@@ -355,6 +364,7 @@ def parse_chat_response(
     if isinstance(refusal, str) and refusal != "":
         raise PrismError.provider_response_error(f"OpenAI refused the request: {refusal}")
 
+    refuse_repeated_received_ids(_call_ids(data_get(data, "choices.0.message.tool_calls")))
     finish_reason = map_chat_finish_reason(data_get(data, "choices.0.finish_reason", ""))
 
     if finish_reason is FinishReason.TOOL_CALLS:
@@ -387,6 +397,13 @@ def parse_chat_response(
     )
 
     return builder.to_response()
+
+
+def _call_ids(calls: Any) -> list[Any]:
+    """The ids of a reply's tool calls, as sent."""
+    if not isinstance(calls, list):
+        return []
+    return [call.get("id") for call in calls if isinstance(call, dict)]
 
 
 def map_chat_tool_calls(calls: Any) -> list[ToolCall]:
@@ -430,9 +447,11 @@ def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _conversation(messages: Sequence[Message]) -> list[Message]:
-    """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
+def _conversation(messages: Sequence[Message]) -> tuple[list[Message], WireView]:
+    """The messages, every call and result under an id of its own (see
+    prism.providers.wire_ids), and the view :func:`refuse_unreplayable_calls`
+    checks once they are mapped."""
     view = unique_wire_ids(
         results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.CHAT
     )
-    return replayable_messages(view.messages)
+    return replayable_messages(view.messages), view

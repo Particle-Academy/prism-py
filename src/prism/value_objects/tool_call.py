@@ -53,13 +53,18 @@ class ToolCall:
     result_id: str | None = None
     reasoning_id: str | None = None
     reasoning_summary: list[Any] | None = field(default=None)
+    #: On OpenAI Responses, the item id the provider gave the call, or None.
+    #: ``id`` is that item id when there is one, else the call id.
+    provider_item_id: str | None = None
 
     def decoded_arguments(self) -> dict[str, Any]:
         """The arguments as a mapping, decoding the string form if needed.
 
-        A JSON ``null`` and an empty list mean none were given. Anything else
-        that is not a map of named values is refused rather than read as no
-        arguments, so a tool is never run on an empty mapping the model did not
+        Usable arguments are a JSON object, or empty text, which is no
+        arguments and reads as ``{}``. Anything else is refused, never read as
+        no arguments: null, a number, a list, text that decodes to anything but
+        an object, text that cannot be decoded, and numbers that are not
+        finite. So a tool is never run on an empty mapping the model did not
         send.
 
         :raises PrismError: with code ``malformed_tool_call_arguments`` when the
@@ -67,17 +72,12 @@ class ToolCall:
             at mapping time, is the point: the alternative is a malformed
             function call reaching the provider.
         """
-        # PHP treats "0" as falsy and the reference short-circuits on it; both
-        # it and the empty string decode to no arguments rather than failing.
-        if isinstance(self.arguments, str) and self.arguments in ("", "0"):
+        if isinstance(self.arguments, str) and self.arguments == "":
             return {}
 
         decoded: Any = (
             self._decode(self.arguments) if isinstance(self.arguments, str) else self.arguments
         )
-
-        if decoded is None or decoded == []:
-            return {}
 
         # Integer-like keys are refused because the reference binds them to a
         # handler by position, and all three languages classify a call the same
@@ -95,17 +95,15 @@ class ToolCall:
     def storable_arguments(value: Any) -> str | dict[str, Any]:
         """A provider's value as this class stores it.
 
-        ``None`` means none were given. Any other value that is neither text nor
-        a map is held as a one-item list, the one form that is refused whatever
-        the value was: ``0`` and ``False`` must not turn into "no arguments" on
-        the way in.
+        Text and a map are kept as given. No value, or null, is held as the
+        text ``null``; any other value as a one-item list. Neither is an
+        object, so each is refused whatever the value was: no arguments, ``0``
+        and ``False`` must not turn into "no arguments" on the way in.
         """
         if isinstance(value, (str, dict)):
             return value
         if value is None:
-            return ""
-        if value == [] and isinstance(value, list):
-            return "[]"
+            return "null"
 
         try:
             return json.dumps([value])
@@ -187,6 +185,12 @@ class ToolCall:
             "result_id": self.result_id,
             "reasoning_id": self.reasoning_id,
             "reasoning_summary": self.reasoning_summary,
+            # Only when there is one: a record without it reads back as None.
+            **(
+                {"provider_item_id": self.provider_item_id}
+                if self.provider_item_id is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -201,6 +205,7 @@ class ToolCall:
             result_id=data.get("result_id"),
             reasoning_id=data.get("reasoning_id"),
             reasoning_summary=data.get("reasoning_summary"),
+            provider_item_id=data.get("provider_item_id"),
         )
 
 

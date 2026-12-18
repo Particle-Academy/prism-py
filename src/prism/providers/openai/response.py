@@ -14,6 +14,7 @@ from prism.providers.openai.maps import (
     map_tool_calls,
 )
 from prism.providers.openai.replay import response_replay_items
+from prism.providers.received_calls import refuse_repeated_received_ids
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
@@ -40,6 +41,12 @@ def parse_text_response(
         a clearly-coded refusal than a half-executed loop.
     """
     validate_response_body(raw_body)
+    # Results pair with a Responses call by its call id.
+    refuse_repeated_received_ids(
+        item.get("call_id")
+        for item in data_get(raw_body, "output", []) or []
+        if isinstance(item, Mapping) and item.get("type") == "function_call"
+    )
 
     finish_reason = map_finish_reason(raw_body)
 

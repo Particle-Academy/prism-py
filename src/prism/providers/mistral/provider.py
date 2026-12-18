@@ -44,6 +44,7 @@ from prism.providers.mistral.request_body import (
 from prism.providers.mistral.response import parse_text_response
 from prism.providers.mistral.stream_events import MistralStreamMapper
 from prism.providers.openai.audio import build_transcription_form, parse_transcription_response
+from prism.providers.received_calls import refuse_repeated_streamed_ids
 from prism.streaming.events import ErrorEvent, StreamEvent
 from prism.streaming.failure_usage import failure_aware_sse
 from prism.structured.from_text import structured_from_text_response
@@ -203,7 +204,7 @@ class Mistral(Provider):
                 body=text,
             )
 
-        return self._events(response.chunks)
+        return refuse_repeated_streamed_ids(self._events(response.chunks))
 
     def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
         """One mapper per stream.

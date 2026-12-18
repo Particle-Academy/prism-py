@@ -54,7 +54,7 @@ class MistralStreamMapper:
         self._text_started = False
         self._text = ""
         self._usage: Usage | None = None
-        self._tool_calls: dict[int, dict[str, str]] = {}
+        self._tool_calls: dict[int, dict[str, Any]] = {}
         self._failure = StreamFailureUsageTracker("mistral")
 
     def map(self, payload: dict[str, Any]) -> list[StreamEvent]:
@@ -119,7 +119,9 @@ class MistralStreamMapper:
                         tool_call=ToolCall(
                             id=mistral_tool_call_id(call["id"]),
                             name=call["name"],
-                            arguments=call["args"] or "{}",
+                            # No arguments streamed at all is none given:
+                            # refused when read, never run as no arguments.
+                            arguments=call["args"] if call["given"] else "null",
                         ),
                         message_id=self._message_id,
                     )
@@ -167,14 +169,16 @@ class MistralStreamMapper:
             index = _number(raw.get("index"))
             function = raw.get("function")
             function = function if isinstance(function, dict) else {}
-            existing = self._tool_calls.get(index, {"id": "", "name": "", "args": ""})
+            existing = self._tool_calls.get(
+                index, {"id": "", "name": "", "args": "", "given": False}
+            )
+            fragment = function.get("arguments")
 
             self._tool_calls[index] = {
                 "id": _string(raw.get("id")) or existing["id"],
                 "name": _string(function.get("name")) or existing["name"],
-                "args": ToolCall.append_argument_fragment(
-                    existing["args"], function.get("arguments")
-                ),
+                "args": ToolCall.append_argument_fragment(existing["args"], fragment),
+                "given": existing["given"] or fragment is not None,
             }
 
 

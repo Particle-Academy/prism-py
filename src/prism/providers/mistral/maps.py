@@ -21,7 +21,13 @@ from prism.providers.message_guards import (
     refuse_reserved_attributes,
 )
 from prism.providers.support import data_uri
-from prism.providers.wire_ids import WireForm, refuse_repeated_wire_ids, unique_wire_ids
+from prism.providers.wire_ids import (
+    WireForm,
+    WireView,
+    refuse_repeated_wire_ids,
+    refuse_unreplayable_calls,
+    unique_wire_ids,
+)
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
 from prism.value_objects.messages import (
@@ -78,10 +84,12 @@ def map_messages(
     refuse_non_system_prompts(system_prompts)
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *_conversation(messages)]:
+    conversation, view = _conversation(messages)
+    for message in [*system_prompts, *conversation]:
         mapped.extend(_map_message(message))
 
     refuse_repeated_wire_ids(mapped)
+    refuse_unreplayable_calls(view)
     return mapped
 
 
@@ -256,9 +264,11 @@ def map_tool_choice(choice: str | ToolChoice | None) -> str | dict[str, Any] | N
     return {"type": "function", "function": {"name": str(choice)}}
 
 
-def _conversation(messages: Sequence[Message]) -> list[Message]:
-    """The messages, every call and result under an id of its own (see prism.providers.wire_ids)."""
+def _conversation(messages: Sequence[Message]) -> tuple[list[Message], WireView]:
+    """The messages, every call and result under an id of its own (see
+    prism.providers.wire_ids), and the view :func:`refuse_unreplayable_calls`
+    checks once they are mapped."""
     view = unique_wire_ids(
         results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.MISTRAL
     )
-    return replayable_messages(view.messages)
+    return replayable_messages(view.messages), view

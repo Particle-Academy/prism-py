@@ -120,8 +120,7 @@ Completions, Mistral and every gateway speaking their format (OpenRouter,
 Requesty, any `configure_providers()` entry), which send a tool's result as
 returned, never pass one on; on Anthropic one inside a replayed tool-result
 block (`tool_result`, or a server or MCP tool's `*_tool_result`) is stripped
-too. The strip reads each value once into the plain copy that is sent, so
-output that reads differently a second time gets no mark through; a null
+too. Output is read once, into the plain copy that is sent; a null
 `cache_control` goes too. A tool's string output is text and is sent as it is,
 whatever JSON it holds. An object the encoder sends as its `to_dict()` (a
 pandas `DataFrame` among them) is read through the encoder's own resolver and
@@ -154,8 +153,8 @@ body and the report are built from that one read, and sending the same request
 again reads, strips and reports it again.
 Replayed stored content whose block or item `type` is not one plain lower-case
 name, or that holds a key with a non-ASCII code point or keys a case-insensitive decoder could read differently, is
-refused with `unreplayable_stored_content`, so whether a block is tool output
-never turns on how its type is spelled.
+refused with `unreplayable_stored_content`: a stored type must be one plain
+lower-case name.
 Every stripped mark is reported as a warning on the `prism` logger, once per
 tool result (or per stored turn, type and id for a replayed block) however
 often it is sent, as the same line particle-academy/prism
@@ -163,8 +162,7 @@ logs:
 `Prism: dropped 2 tool_output cache breakpoint(s) from "tool_result" "call_1" (tool output is data and never places a breakpoint).`
 The type and id are JSON strings with `"` and the backslash escaped, and C0,
 DEL, C1, U+061C, U+2028/2029, the bidi controls and U+FEFF written as
-`\uXXXX` (a tab too: no short forms), so an id cannot break, forge or
-visually reorder the line. A dropped
+`\uXXXX` (a tab too: no short forms): the line escapes them. A dropped
 breakpoint is a warning naming its kind, location and rule, with a `count`.
 Attach a handler there to count them.
 

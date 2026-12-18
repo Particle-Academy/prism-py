@@ -23,8 +23,7 @@ which. The ids as stored are never changed; only the copy a provider is sent:
 - Pairing is ambiguous, and the request is refused before anything is sent,
   when an id has results there but not one for each of its calls, or more
   results than calls, or when a result sharing an id with other calls states
-  a name or arguments other than those of the call it answers in order. A
-  call with no result is sent as it always was.
+  a name or arguments other than those of the call it answers in order.
 - A result naming no call of that message is sent under its own id, which
   joins USED; if that id is already in USED, the request is refused. On
   Responses, a result naming a call of that message under a call id that
@@ -43,6 +42,12 @@ which. The ids as stored are never changed; only the copy a provider is sent:
   answered, is sent with no arguments.
 - :func:`refuse_repeated_wire_ids` checks the body as built: no call id, item
   id or result id in it appears twice.
+- Last, once every other check has passed, :func:`refuse_unreplayable_calls`
+  refuses a client call no result answers anywhere in the request (a
+  provider's own call may be pending), and a result naming no call anywhere
+  in it. On Responses, a request continuing a stored response
+  (``previous_response_id``) may lead with results naming no call of its
+  own, before any assistant turn: they answer that response's calls.
 
 A wire id depends only on what came before it, so a request sent again inside
 a longer one is sent again unchanged; and a request with no repeated id is sent
@@ -53,6 +58,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -70,9 +76,11 @@ __all__ = [
     "WireForm",
     "WireView",
     "apply_stored_ids",
+    "arguments_key",
     "mistral_wire_candidate",
     "refuse_repeated_wire_ids",
     "refuse_unreplayable_calls",
+    "response_item_id",
     "unique_wire_ids",
     "wire_candidate",
 ]
@@ -158,6 +166,14 @@ class _Used:
         #: the Responses call ids more than one has.
         self.repeated_ids: set[str] = set()
         self.repeated_call_ids: set[str] = set()
+        #: Every id, and apart from them every Responses call id, a call of
+        #: the request is under: a result naming none of them is an orphan.
+        self.call_ids_anywhere: _Claims | None = None
+        #: Whether a result may answer a call of a stored response this
+        #: request continues: on Responses, before any assistant turn.
+        self.continues_a_response = False
+        #: Whether a result naming no call anywhere is to be refused.
+        self.orphaned = False
 
     def __contains__(self, value: object) -> bool:
         return value in self._ids
@@ -216,6 +232,8 @@ class _Call:
     #: Where a call sent after its message's stored content is in
     #: ``WireView.appended``: (message index, position).
     appended_at: tuple[int, int] | None = None
+    #: Whether its message's stored list holds something that is not an object.
+    beside_non_object: bool = False
 
 
 @dataclass
@@ -231,10 +249,14 @@ class WireView:
     #: and no result answers: refused by :func:`refuse_unreplayable_calls`
     #: once the body is built, after every other check.
     unheld_unanswered: bool = False
+    #: Whether a client tool call no result answers is anywhere in the
+    #: request, or a result naming no call anywhere: refused with it.
+    unanswered_or_orphaned: bool = False
 
 
 def refuse_unreplayable_calls(view: WireView) -> None:
-    """Refuse a request whose stored content carries a call of its own.
+    """Refuse a request whose stored content carries a call of its own, that
+    holds a client call no result answers, or a result naming no call.
 
     Run last, once the body is built and checked: a stored call whose
     arguments cannot be parsed is refused as malformed, and repeated ids as
@@ -242,7 +264,7 @@ def refuse_unreplayable_calls(view: WireView) -> None:
 
     :raises PrismError: ``unreplayable_stored_content``
     """
-    if view.unheld_unanswered:
+    if view.unheld_unanswered or view.unanswered_or_orphaned:
         raise PrismError.unreplayable_stored_content()
 
 
@@ -376,6 +398,7 @@ def unique_wire_ids(
     messages: Sequence[Message],
     form: WireForm,
     refuse_unreadable: Callable[[AssistantMessage], None] | None = None,
+    continues_response: bool = False,
 ) -> WireView:
     """The messages with every call and result under its wire id.
 
@@ -392,10 +415,14 @@ def unique_wire_ids(
         for message in messages:
             if isinstance(message, AssistantMessage):
                 refuse_unreadable(message)
-    _refuse_stored_calls_under_another_name(messages, form)
+    _refuse_non_object_blocks(messages, form)
+    _refuse_nameless_stored_calls(messages, form)
+    _refuse_stored_calls_contradicting_their_call(messages, form)
     claims = _stored_claims(messages, form)
     used = _Used(_CANDIDATES[form])
     used.repeated_ids, used.repeated_call_ids = _repeated_call_ids(messages, form)
+    used.call_ids_anywhere = _call_ids_anywhere(messages, form, claims)
+    used.continues_a_response = form is WireForm.RESPONSES and continues_response
     view = WireView(messages=list(messages))
     latest: _Answering | None = None
     carried: list[list[_Call]] = []
@@ -403,6 +430,7 @@ def unique_wire_ids(
 
     for index, message in enumerate(view.messages):
         if isinstance(message, AssistantMessage):
+            used.continues_a_response = False
             calls = _assistant(message, form, used, view, index, latest)
             if calls and in_run and latest is not None:
                 latest.extend(calls)
@@ -432,7 +460,7 @@ def unique_wire_ids(
             if (
                 call.tool_call is not None
                 and call.arguments is None
-                and claims.claim(call.tool_call)
+                and (claims.claim(call.tool_call) or call.beside_non_object)
             ):
                 _refuse_as_itself(call.tool_call)
     for calls in carried:
@@ -448,6 +476,12 @@ def unique_wire_ids(
         # request would hand the model a call nobody made.
         if any(call.holds_no_call and not call.server and not call.answered for call in calls):
             view.unheld_unanswered = True
+        # A client tool call is answered by a result of any content; a
+        # provider's own call may be pending.
+        if any(not call.server and not call.answered for call in calls):
+            view.unanswered_or_orphaned = True
+    if used.orphaned:
+        view.unanswered_or_orphaned = True
 
     # A call sent after stored content, answered, whose arguments cannot be
     # sent, goes with none: no stored entry claims it (refused above).
@@ -498,6 +532,88 @@ class _Claims:
         return not _is_id(tool_call.result_id) and tool_call.id in self.ids
 
 
+def _call_ids_anywhere(messages: Sequence[Message], form: WireForm, stored: _Claims) -> _Claims:
+    """Every id a call of the request is under, its stored calls' with its tool
+    calls'; on Responses also every call id."""
+    every = _Claims(form, set(stored.ids), set(stored.call_ids))
+    responses = form is WireForm.RESPONSES
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for call in message.tool_calls:
+            if _is_id(call.id):
+                every.ids.add(call.id)
+            if responses and _is_id(_own_call_id(call)):
+                every.call_ids.add(_own_call_id(call))
+    return every
+
+
+def _names_no_call_anywhere(result: ToolResult, form: WireForm, every: _Claims) -> bool:
+    """Whether a result's id (on Responses, also its call id) is no call's in the request."""
+    if result.tool_call_id in every.ids:
+        return False
+    if form is not WireForm.RESPONSES:
+        return True
+    call_id = _sendable_call_id(result.tool_call_result_id, result.tool_call_id)
+    return result.tool_call_id not in every.call_ids and call_id not in every.call_ids
+
+
+def _orphan(used: _Used, names_no_call: bool) -> None:
+    """Record a result answering no call of its step or an earlier one, to be
+    refused last: it names no call, or one only a later step makes. On
+    Responses, before any assistant turn of a request continuing a stored
+    response, it is sent when it names no call of the request: it answers one
+    of that response."""
+    if not (used.continues_a_response and names_no_call):
+        used.orphaned = True
+
+
+def _refuse_non_object_blocks(messages: Sequence[Message], form: WireForm) -> None:
+    """An Anthropic stored list holding anything but objects cannot be read as
+    checked: refused with the stored content that cannot be read, whatever a
+    map checks.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    if form is not WireForm.ANTHROPIC:
+        return
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        replay = message.additional_content.get("content_blocks")
+        if isinstance(replay, list) and not all(isinstance(b, Mapping) for b in replay):
+            raise PrismError.unreplayable_stored_content()
+
+
+#: The Responses items that are a call naming its tool.
+_NAMED_ITEMS = frozenset({"function_call", "custom_tool_call"})
+
+
+def _refuse_nameless_stored_calls(messages: Sequence[Message], form: WireForm) -> None:
+    """Every stored call names its tool with text: an Anthropic call block
+    (``tool_use`` or ``*_tool_use``), or a Responses call item, without one
+    cannot be read as a call, whether or not a call of its message is under
+    its id.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for entry in _stored_list(message, form) or ():
+            kind = entry.get("type")
+            is_call = kind in _NAMED_ITEMS if form is WireForm.RESPONSES else _is_call_block(kind)
+            if is_call and not isinstance(entry.get("name"), str):
+                raise PrismError.unreplayable_stored_content()
+
+
+def _holds_non_object(message: AssistantMessage, form: WireForm) -> bool:
+    """Whether the stored list a message replays holds something that is not an object."""
+    key = "output_items" if form is WireForm.RESPONSES else "content_blocks"
+    replay = message.additional_content.get(key)
+    return isinstance(replay, list) and not all(isinstance(e, Mapping) for e in replay)
+
+
 def _stored_claims(messages: Sequence[Message], form: WireForm) -> _Claims:
     """Every id a stored call in the request is under: on Anthropic a call
     block's id; on Responses a function_call's call id and item id."""
@@ -545,11 +661,15 @@ def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> 
                 _usable_id(entry.get("tool_use_id"))
 
 
-def _refuse_stored_calls_under_another_name(messages: Sequence[Message], form: WireForm) -> None:
+def _refuse_stored_calls_contradicting_their_call(
+    messages: Sequence[Message], form: WireForm
+) -> None:
     """A stored call under a call's id (on Responses, its call id) names that
     call's tool: under another tool's name it is not the call's record, and is
     refused before any step is paired, whatever its arguments, when the call's
-    arguments can be read.
+    arguments can be read. On Responses a stored function_call under the item
+    id of a call with a call id of its own, with another call id, contradicts
+    that call, and is refused the same way.
 
     :raises PrismError: ``unreplayable_stored_content``
     """
@@ -560,6 +680,19 @@ def _refuse_stored_calls_under_another_name(messages: Sequence[Message], form: W
         stored = _stored_list(message, form)
         if not stored:
             continue
+        if responses:
+            call_ids: dict[str, set[str]] = {}
+            for call in message.tool_calls:
+                if _is_id(call.id) and _is_id(call.result_id):
+                    call_ids.setdefault(call.id, set()).add(call.result_id)
+            for entry in stored:
+                item_id = entry.get("id")
+                if (
+                    entry.get("type") == "function_call"
+                    and item_id in call_ids
+                    and entry.get("call_id") not in call_ids[item_id]
+                ):
+                    raise PrismError.unreplayable_stored_content()
         names: dict[str, set[str]] = {}
         for call in message.tool_calls:
             key = _own_call_id(call) if responses else call.id
@@ -583,8 +716,8 @@ def _stored_list(message: AssistantMessage, form: WireForm) -> list[Mapping[str,
     if form is WireForm.ANTHROPIC:
         replay = message.additional_content.get("content_blocks")
         if isinstance(replay, list):
-            if not all(isinstance(block, Mapping) for block in replay):
-                return []  # Refused by the map; nothing to rename.
+            # Its object entries: one holding anything else is refused before
+            # pairing, after the ids of these are checked.
             return list(replay_content_blocks(replay))
     elif form is WireForm.RESPONSES:
         replay = message.additional_content.get("output_items")
@@ -616,21 +749,50 @@ def _assistant(
         )
         if form is WireForm.RESPONSES:
             call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
-            call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id, tool_call.id)
-        else:
-            call.wire_id = used.claim(_usable_id(tool_call.id))
+            call.wire_call_id, call.wire_id = _claim_responses(
+                used, call.call_id, response_item_id(tool_call)
+            )
+            calls.append(call)
+            renamed.append(_as_sent(tool_call, call))
+            continue
+        call.wire_id = used.claim(_usable_id(tool_call.id))
         calls.append(call)
-        wire_id = tool_call.id if call.wire_id is None else call.wire_id
-        result_id = call.wire_call_id if form is WireForm.RESPONSES else tool_call.result_id
         renamed.append(
-            tool_call
-            if wire_id == tool_call.id and result_id == tool_call.result_id
-            else replace(tool_call, id=wire_id, result_id=result_id)
+            tool_call if call.wire_id == tool_call.id else replace(tool_call, id=call.wire_id)
         )
 
     if any(new is not old for new, old in zip(renamed, message.tool_calls, strict=True)):
         view.messages[index] = replace(message, tool_calls=renamed)
     return calls
+
+
+def _as_sent(tool_call: ToolCall, call: _Call) -> ToolCall:
+    """A Responses call under its wire ids: its item id when it has one, else
+    its call id, as a received call is."""
+    item_id = call.wire_id
+    call_id = call.wire_call_id or ""
+    sent_id = item_id if item_id is not None else call_id
+    if (tool_call.id, tool_call.result_id, tool_call.provider_item_id) == (
+        sent_id,
+        call_id,
+        item_id,
+    ):
+        return tool_call
+    return replace(tool_call, id=sent_id, result_id=call_id, provider_item_id=item_id)
+
+
+def response_item_id(tool_call: ToolCall) -> str | None:
+    """The item id a Responses call is sent with, or None to send none.
+
+    The item id the provider gave the call. A call recorded without one (made
+    before the field existed, or by the host) has an item id only when its id
+    is not its call id.
+    """
+    if tool_call.provider_item_id is not None:
+        return tool_call.provider_item_id if _is_id(tool_call.provider_item_id) else None
+    if _is_id(tool_call.result_id) and _is_id(tool_call.id) and tool_call.id != tool_call.result_id:
+        return tool_call.id
+    return None
 
 
 def _usable_id(value: Any) -> str:
@@ -689,14 +851,67 @@ def _is_result_block(kind: Any) -> bool:
 
 
 def _canonical_arguments(name: Any, value: Any) -> str | None:
-    """Arguments as compared: the mapping they decode to, as sorted JSON; None when unreadable."""
+    """Arguments as compared: :func:`arguments_key` of the mapping they decode
+    to; None when unreadable."""
     probe = ToolCall("", name if isinstance(name, str) else "", ToolCall.storable_arguments(value))
     try:
-        return json.dumps(
-            probe.decoded_arguments(), sort_keys=True, ensure_ascii=False, separators=(",", ":")
-        )
+        return arguments_key(probe.decoded_arguments())
     except (PrismError, TypeError, ValueError):
         return None
+
+
+#: The largest magnitude up to which every whole number is a float exactly.
+_EXACT_FLOAT_LIMIT = 2**53
+
+
+def arguments_key(arguments: Mapping[str, Any]) -> str:
+    """The key two sets of decoded arguments are compared by: equal keys, the same arguments.
+
+    Sorted JSON of the value with every whole float of magnitude at most 2^53
+    written as its integer, so ``1.0`` is ``1``, ``-0.0`` is ``0`` and ``1e2``
+    is ``100``. Integers are kept exactly and booleans are not numbers.
+
+    :raises ValueError: for a number that is not finite.
+    :raises TypeError: for a value JSON cannot hold.
+    """
+    return json.dumps(
+        _whole_floats_as_integers(arguments),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _whole_floats_as_integers(value: Any) -> Any:
+    """A copy of a decoded value with each whole float within 2^53 an integer.
+
+    Read as :func:`prism.canonical.normalize` reads a value to send it: a
+    dict through its ``items()``, a list or tuple through iteration; anything
+    else is left for :func:`json.dumps`, which refuses what it cannot write.
+    Walked with a stack, so deep input cannot overflow the call stack.
+    """
+    root: list[Any] = [value]
+    pending: list[tuple[Any, Any]] = [(root, 0)]
+    while pending:
+        holder, at = pending.pop()
+        item = holder[at]
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError("A number that is not finite has no key.")
+            if item.is_integer() and abs(item) <= _EXACT_FLOAT_LIMIT:
+                holder[at] = int(item)
+        elif isinstance(item, dict):
+            copied = dict(item.items())
+            holder[at] = copied
+            pending.extend((copied, key) for key in copied)
+        elif isinstance(item, (list, tuple)):
+            listed = list(iter(item))
+            holder[at] = listed
+            pending.extend((listed, index) for index in range(len(listed)))
+    return root[0]
 
 
 #: How a stored entry and a call are compared by id: (the entry's id, the call's id).
@@ -838,7 +1053,7 @@ def _stored_items(
         item = stored[position]
         item_id = item.get("id")
         # Usable: checked over the whole request before the walk.
-        call_id = str(item.get("call_id"))
+        call_id = _usable_id(item.get("call_id"))
         call = _Call(
             pairs_as=item_id if _is_id(item_id) else None,
             call_id=call_id,
@@ -874,10 +1089,12 @@ def _stored_items(
             arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
             tool_call=tool_call,
             appended_at=(index, len(appended)),
+            beside_non_object=_holds_non_object(message, WireForm.RESPONSES),
         )
-        call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id or "", tool_call.id)
-        wire_id = tool_call.id if call.wire_id is None else call.wire_id
-        appended.append(replace(tool_call, id=wire_id, result_id=call.wire_call_id))
+        call.wire_call_id, call.wire_id = _claim_responses(
+            used, call.call_id or "", response_item_id(tool_call)
+        )
+        appended.append(_as_sent(tool_call, call))
         in_order.append(call)
     if appended:
         view.appended[index] = appended
@@ -981,7 +1198,10 @@ def _stored_blocks(
         if same:
             wire: str = str(answering.next_unanswered(same).wire_id)
         elif kind == "tool_result":
+            # No earlier call is under its id (that is a late result, refused
+            # here): it answers no call of its step or an earlier one.
             wire = used.take(named)
+            used.orphaned = True
         else:
             # A server tool's result carried on past a paused turn: under
             # the id its call was last sent under.
@@ -1100,14 +1320,18 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
         return replace(result, tool_call_id=wire_id, tool_call_result_id=result_id)
 
     # A result naming no call of the message: sent under its own id, which
-    # joins USED; an id already used is a late result, and refused.
+    # joins USED; an id already used is a late result, and refused. Any other
+    # answers no call of its step or an earlier one, and is refused last.
+    every = used.call_ids_anywhere or _Claims(form)
     if form is WireForm.RESPONSES:
         # Sent under its result id, else its own id; never null.
         emitted = used.take(_sendable_call_id(result.tool_call_result_id, named))
+        _orphan(used, _names_no_call_anywhere(result, form, every))
         if emitted == result.tool_call_result_id:
             return result
         return replace(result, tool_call_result_id=emitted)
     used.take(_usable_id(named))
+    _orphan(used, _names_no_call_anywhere(result, form, every))
     return result
 
 

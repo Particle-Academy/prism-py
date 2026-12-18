@@ -47,7 +47,11 @@ def build_request_body(request: Request) -> dict[str, Any]:
     """
     body: dict[str, Any] = {
         "model": request.model,
-        "input": map_messages(request.messages, request.system_prompts),
+        "input": map_messages(
+            request.messages,
+            request.system_prompts,
+            _continues_a_response(request.provider_option("previous_response_id")),
+        ),
         "max_output_tokens": request.max_tokens,
     }
 
@@ -83,3 +87,8 @@ def build_request_body(request: Request) -> dict[str, Any]:
     body.update(openai_prompt_cache(request))
 
     return body
+
+
+def _continues_a_response(previous_response_id: Any) -> bool:
+    """Whether the request continues a stored response: a non-empty id names one."""
+    return isinstance(previous_response_id, str) and previous_response_id != ""
