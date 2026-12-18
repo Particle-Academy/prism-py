@@ -264,7 +264,11 @@ def _replayable_function_call(
     stored = _ToolCall("", "", _ToolCall.storable_arguments(item.get("arguments")))
     if stored.has_malformed_arguments() and stand_ins is not None:
         stand_ins.append((item.get("call_id"), item.get("name")))
-    return {**item, "arguments": stored.replayable_arguments_text()}
+    sent = {**item, "arguments": stored.replayable_arguments_text()}
+    if sent.get("id") == "":
+        # An empty item id is no item id: the key is left out, as input allows.
+        del sent["id"]
+    return sent
 
 
 def _function_call(call: ToolCall) -> dict[str, Any]:

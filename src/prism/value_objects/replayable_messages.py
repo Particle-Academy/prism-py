@@ -28,7 +28,10 @@ def replayable_messages(messages: Sequence[Message]) -> list[Message]:
         message = replayable[index]
 
         if isinstance(message, ToolResultMessage):
-            answered.update(result.tool_call_id for result in message.tool_results)
+            # An empty id is no id: it answers nothing.
+            answered.update(
+                result.tool_call_id for result in message.tool_results if result.tool_call_id != ""
+            )
             continue
 
         if not isinstance(message, AssistantMessage) or not answered:

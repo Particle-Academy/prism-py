@@ -351,8 +351,6 @@ def test_a_replayed_result_reports_every_mark_its_own_included_under_its_tool_us
     recorder: Recorder, kind: str, with_id: bool
 ) -> None:
     heard: list[Any] = []
-    # A tool_result block always names its call; the other kinds may not.
-    with_id = with_id or kind == "tool_result"
     block: dict[str, Any] = {
         "type": kind,
         "id": "use_1",
@@ -362,6 +360,14 @@ def test_a_replayed_result_reports_every_mark_its_own_included_under_its_tool_us
         "meta": {"CACHE_CONTROL": dict(_MARK)},
         "cache_control": dict(_MARK),
     }
+    if not with_id:
+        # Every result block names its call: one with no tool_use_id answers
+        # nothing, and is refused before anything is sent.
+        with pytest.raises(PrismError) as raised:
+            _replayed(recorder, [block], heard.extend)
+        assert raised.value.code == "invalid_tool_call_id"
+        assert recorder.requests == []
+        return
     sent = _replayed(recorder, [block], heard.extend)
 
     assert _keys_folding_to_the_mark(sent) == 0

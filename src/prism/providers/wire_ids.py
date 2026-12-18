@@ -196,6 +196,8 @@ class _Call:
     #: A provider's own call (an Anthropic ``*_tool_use`` block), answered only
     #: by a result block of its kind; a client call only by a client result.
     server: bool = False
+    #: A stored item or block that holds none of its message's tool calls.
+    holds_no_call: bool = False
 
 
 @dataclass
@@ -231,22 +233,40 @@ class _Answering:
         self.calls: list[_Call] = []
         self._by_id: dict[tuple[bool, str], list[_Call]] = {}
         self._by_call_id: dict[str, list[_Call]] = {}
-        #: Per item id, the call ids of the client calls with it.
+        #: Per item id, the call ids of the client tool calls with it, and of
+        #: the stored items with it that hold no tool call.
         self._call_ids: dict[str, set[str]] = {}
+        self._held_nothing_call_ids: dict[str, set[str]] = {}
         # Per list, where its first call with no result may be: calls before
         # it are all answered, and an answer is never undone.
         self._from: dict[int, int] = {}
+        #: Per list, how many stored items holding no call end it.
+        self._holding_none: dict[int, int] = {}
         self.extend(calls)
 
     def extend(self, calls: Sequence[_Call]) -> None:
         for call in calls:
             self.calls.append(call)
             if _is_id(call.pairs_as):
-                self._by_id.setdefault((call.server, call.pairs_as), []).append(call)
+                self._add(self._by_id.setdefault((call.server, call.pairs_as), []), call)
             if _is_id(call.call_id) and not call.server:
-                self._by_call_id.setdefault(call.call_id, []).append(call)
+                self._add(self._by_call_id.setdefault(call.call_id, []), call)
                 if _is_id(call.pairs_as):
-                    self._call_ids.setdefault(call.pairs_as, set()).add(call.call_id)
+                    owners = self._held_nothing_call_ids if call.holds_no_call else self._call_ids
+                    owners.setdefault(call.pairs_as, set()).add(call.call_id)
+
+    def _add(self, same: list[_Call], call: _Call) -> None:
+        """Add a call to its id's list: a tool call before every stored item
+        holding none, so a run's later call is answered before an earlier
+        turn's empty item; otherwise in order."""
+        if call.holds_no_call:
+            same.append(call)
+            self._holding_none[id(same)] = self._holding_none.get(id(same), 0) + 1
+            return
+        at = len(same) - self._holding_none.get(id(same), 0)
+        same.insert(at, call)
+        if self._from.get(id(same), 0) > at:
+            self._from[id(same)] = at
 
     def by_id(self, value: Any, server: bool = False) -> list[_Call]:
         """The calls of one kind with this id, in order.
@@ -263,8 +283,11 @@ class _Answering:
         return same
 
     def call_ids_of(self, value: Any) -> set[str]:
-        """The call ids of the client calls whose id is this one."""
-        return self._call_ids.get(value, set()) if _is_id(value) else set()
+        """The call ids of the client tool calls whose id is this one; when no
+        tool call has it, those of the stored items with it that hold none."""
+        if not _is_id(value):
+            return set()
+        return self._call_ids.get(value) or self._held_nothing_call_ids.get(value, set())
 
     def by_call_id(self, value: Any) -> list[_Call]:
         """The Responses calls with this call id, in order."""
@@ -488,9 +511,12 @@ def _tie(
     """Per call, by its place in the message, the position of the stored entry holding it.
 
     An entry holds a call when a pass finds them the same id and their
-    arguments are the same. Each pass runs over every call, in message order,
-    before the next; the first free entry in stored order is taken; an entry
-    holds one call at most.
+    arguments are the same. Arguments that cannot be read are no arguments,
+    so they are never the same as any: an entry and a call with such
+    arguments tie only as the provider's own record of that call, with the
+    same id, the same tool name and the same raw text. Each pass runs over
+    every call, in message order, before the next; the first free entry in
+    stored order is taken; an entry holds one call at most.
     """
     taken: set[int] = set()
     tied: dict[int, int] = {}
@@ -499,17 +525,32 @@ def _tie(
         for position, entry in entries
     }
     for entry_id, call_id in passes:
-        free: dict[tuple[str, str | None], deque[int]] = {}
+        free: dict[tuple[str, str], deque[int]] = {}
+        # Unusable arguments, by id, tool name and raw text.
+        free_unusable: dict[tuple[str, str, str], deque[int]] = {}
         for position, entry in entries:
             key = entry_id(entry)
-            if position not in taken and _is_id(key):
-                free.setdefault((key, held_arguments[position]), deque()).append(position)
+            if position in taken or not _is_id(key):
+                continue
+            held = held_arguments[position]
+            if held is not None:
+                free.setdefault((key, held), deque()).append(position)
+                continue
+            raw = ToolCall.storable_arguments(entry.get(arguments_key))
+            name = entry.get("name")
+            if isinstance(raw, str) and isinstance(name, str):
+                free_unusable.setdefault((key, name, raw), deque()).append(position)
         for at, tool_call in enumerate(tool_calls):
             key = call_id(tool_call)
             if at in tied or not _is_id(key):
                 continue
             wanted = _canonical_arguments(tool_call.name, tool_call.arguments)
-            positions = free.get((key, wanted))
+            if wanted is not None:
+                positions = free.get((key, wanted))
+            elif isinstance(tool_call.arguments, str):
+                positions = free_unusable.get((key, tool_call.name, tool_call.arguments))
+            else:
+                positions = None
             if positions:
                 tied[at] = positions.popleft()
                 taken.add(tied[at])
@@ -636,6 +677,9 @@ def _stored_items(
         view.appended[index] = appended
 
     held = set(tied.values())
+    for p, _item in items:
+        if p not in held:
+            by_position[p].holds_no_call = True
     return in_order + [by_position[p] for p, _item in items if p not in held]
 
 
@@ -656,7 +700,8 @@ def _stored_blocks(
         # id; other blocks may not.
         if block.get("type") == "tool_use":
             _usable_id(block.get("id"))
-        elif block.get("type") == "tool_result":
+        elif _is_result_block(block.get("type")):
+            # A provider tool's result too: with no id it answers nothing.
             _usable_id(block.get("tool_use_id"))
     # A stored block's id, when it has one, must be one: an empty id is no id.
     blocks = [
@@ -789,11 +834,15 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
 
 
 def _contradicts(result: ToolResult, call: _Call) -> bool:
-    """Whether a result states a name or arguments other than its call's.
+    """Whether a result states an id, a name or arguments other than its call's.
 
-    A result stating no name, or no arguments, says nothing either way; nor
-    does a call whose own arguments cannot be read.
+    A result found by call id that names another call by its own id
+    contradicts it. A result stating no name, or no arguments, says nothing
+    either way; nor does a call whose own arguments cannot be read.
     """
+    named = result.tool_call_id
+    if _is_id(named) and named not in (call.pairs_as, call.call_id):
+        return True
     name = result.tool_name
     if isinstance(name, str) and name and isinstance(call.name, str) and call.name != name:
         return True

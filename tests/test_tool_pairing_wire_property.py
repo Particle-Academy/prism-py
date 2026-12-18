@@ -356,8 +356,12 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         def is_call(name: Any, args: str, drawn: _Drawn) -> bool:
             # A call on the wire: its arguments, under its own name or, when
             # stored content with its id and arguments holds it, the stored
-            # name (decoys here are named `other`).
-            return (name == drawn.name or name == "other") and args == _text(drawn.args)
+            # name, since a tie never looks at names. A call whose arguments
+            # cannot be read is held only by its exact record, so it goes out
+            # under its own name.
+            if drawn.malformed:
+                return name == drawn.name and args == _text(drawn.args)
+            return args == _text(drawn.args)
 
         def unusable(call_id: Any, result_id: Any, responses: bool) -> bool:
             # An empty id is no id: a call or result with no usable id must be
@@ -373,15 +377,16 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
 
         def named_by(t: _Truth, all_calls: list[_Drawn] = all_calls) -> list[_Drawn]:
             named = [d for d in all_calls if d.call.id == t.tool_call_id]
-            if t.result_id is None:
-                return named
+            if t.result_id is None or t.result_id == "":
+                # An empty id is no id: alone it names nothing.
+                return named if t.tool_call_id != "" else []
             narrowed = [
                 d
                 for d in named
                 if t.result_id
                 in (d.call.result_id, d.call.id, d.stored_call_id if d.stored else None)
             ]
-            return narrowed or named
+            return narrowed or (named if t.tool_call_id != "" else [])
 
         for provider in ("openai", "anthropic"):
             out = send(provider, messages)
@@ -440,9 +445,23 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                         # out with {}, as a malformed call does, so the two are
                         # not told apart here.
                         stand_in = under is not None and args_of(under) == "{}" and stored_malformed
+                        # Or a call its result id names by call id.
+                        by_result_id = under is not None and (
+                            under.get("call_id") == answers.result_id
+                            or any(
+                                is_call(under.get("name"), args_of(under), d)
+                                and answers.result_id
+                                in (
+                                    d.call.result_id or d.call.id,
+                                    d.stored_call_id if d.stored else None,
+                                )
+                                for d in all_calls
+                            )
+                        )
                         if (
                             under is not None
                             and not stand_in
+                            and not by_result_id
                             and any(
                                 is_call(under.get("name"), args_of(under), d) for d in all_calls
                             )
@@ -453,6 +472,14 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                         continue
                     if under is None:
                         fails.append(f"{at} openai: {output['output']} sent under no function_call")
+                        continue
+                    # A stray result may answer a stored item that holds no
+                    # call; a result of a call never.
+                    # (A stand-in goes out with {}, as a malformed call does.)
+                    decoy = not any(
+                        is_call(under.get("name"), args_of(under), d) for d in all_calls
+                    ) or (args_of(under) == "{}" and stored_malformed)
+                    if decoy and answers.content.startswith("stray "):
                         continue
                     if not any(is_call(under.get("name"), args_of(under), d) for d in named):
                         fails.append(
