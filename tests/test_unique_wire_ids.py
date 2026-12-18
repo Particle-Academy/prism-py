@@ -2962,3 +2962,100 @@ def test_a_stored_entry_holding_its_call_is_not_counted_beside_it(
         UserMessage("again"),
     ]
     _send(recorder, ROUTE[route_name], messages)
+
+
+R1_SHAPES = [
+    ("lookup", {"q": "a"}, "unreplayable_stored_content"),
+    ("probe", {"q": "z"}, "duplicate_tool_call_id"),
+    ("lookup", {"q": "z"}, "unreplayable_stored_content"),
+]
+
+
+def _stored_under_the_calls_id(
+    route_name: str, name: str, args: dict[str, Any], tail: bool
+) -> list[Message]:
+    """A call probe({"q": "a"}), answered, whose message stores a call under its
+    id (on Responses, its call id) with this name and these arguments."""
+    if route_name == "anthropic":
+        call = ToolCall("toolu_1", "probe", {"q": "a"})
+        block = {"type": "tool_use", "id": "toolu_1", "name": name, "input": args}
+        stored: dict[str, Any] = {"content_blocks": [block]}
+    else:
+        call = ToolCall("fc_1", "probe", {"q": "a"}, result_id="call_1")
+        item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name}
+        arguments = json.dumps(args, separators=(",", ":"))
+        stored = {"output_items": [{**item, "arguments": arguments, "status": "completed"}]}
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [call], stored),
+        ToolResultMessage([ToolResult(call.id, "probe", {"q": "a"}, "ok a", call.result_id)]),
+    ]
+    return [*messages, UserMessage("again")] if tail else messages
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize("tail", [False, True], ids=["last", "followed"])
+@pytest.mark.parametrize(
+    ("name", "args", "code"),
+    R1_SHAPES,
+    ids=["other name", "other arguments", "other name and arguments"],
+)
+def test_a_stored_call_under_a_calls_id_with_another_name_or_arguments_is_refused(
+    recorder: Recorder, route_name: str, tail: bool, name: str, args: dict[str, Any], code: str
+) -> None:
+    """A stored call under a call's id names that call's tool: under another
+    tool's name it is refused as stored content, whatever its arguments; under
+    the same name with other arguments, which call a result answers is
+    ambiguous."""
+    messages = _stored_under_the_calls_id(route_name, name, args, tail)
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == code
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_stored_call_under_a_calls_id_name_and_arguments_holds_it(
+    recorder: Recorder, route_name: str
+) -> None:
+    _send(
+        recorder,
+        ROUTE[route_name],
+        _stored_under_the_calls_id(route_name, "probe", {"q": "a"}, True),
+    )
+
+
+def test_a_stored_block_holds_the_call_with_its_name_among_calls_sharing_its_id(
+    recorder: Recorder,
+) -> None:
+    """Calls sharing an id and arguments, each its own tool: a stored block
+    holds the call with its name, so each result goes under its own tool's id."""
+    blocks = [
+        {"type": "tool_use", "id": "t", "name": "second_tool", "input": {"q": "a"}},
+        {"type": "tool_use", "id": "t", "name": "first_tool", "input": {"q": "a"}},
+    ]
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("t", "first_tool", {"q": "a"}), ToolCall("t", "second_tool", {"q": "a"})],
+            {"content_blocks": blocks},
+        ),
+        ToolResultMessage(
+            [ToolResult("t", "first_tool", {}, "one"), ToolResult("t", "second_tool", {}, "two")]
+        ),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["anthropic"], messages)
+    uses = {
+        block["name"]: block["id"]
+        for message in body["messages"]
+        for block in message["content"]
+        if isinstance(message["content"], list) and block.get("type") == "tool_use"
+    }
+    results = {
+        block["content"]: block["tool_use_id"]
+        for message in body["messages"]
+        for block in message["content"]
+        if isinstance(message["content"], list) and block.get("type") == "tool_result"
+    }
+    assert results["one"] == uses["first_tool"]
+    assert results["two"] == uses["second_tool"]
