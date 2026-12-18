@@ -2210,3 +2210,51 @@ def test_a_stored_item_holding_no_call_lends_no_call_id_across_a_run(recorder: R
     ]
     refused = _refused(recorder, ROUTE["openai-responses"], messages)
     assert refused.code == "unresolved_tool_result"
+
+
+@pytest.mark.parametrize(
+    "result_id", ["fc_9", "ghost", ""], ids=["other id", "id naming no call", "empty id"]
+)
+def test_a_result_reaching_a_lone_call_by_call_id_under_another_tool_name_is_refused(
+    recorder: Recorder, result_id: str
+) -> None:
+    """Found only through its call id, a result stating another tool's name
+    contradicts the lone call it would answer."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("fc_a", "delete", {"q": "1"}, result_id="call_a")]),
+        ToolResultMessage([ToolResult(result_id, "lookup", {}, "r", tool_call_result_id="call_a")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("result_id", ["ghost", ""], ids=["id naming no call", "empty id"])
+def test_a_result_reaching_a_lone_call_by_call_id_with_other_arguments_is_sent(
+    recorder: Recorder, result_id: str
+) -> None:
+    """A lone call's arguments are never compared with its result's."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("fc_a", "f", {"q": "1"}, result_id="call_a")]),
+        ToolResultMessage(
+            [ToolResult(result_id, "f", {"q": "2"}, "r", tool_call_result_id="call_a")]
+        ),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+    assert [item["call_id"] for item in _function_calls(body)] == ["call_a"]
+    assert _outputs(body) == {"r": "call_a"}
+
+
+def test_a_result_for_a_lone_call_stating_other_arguments_by_its_id_is_sent(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("a", "f", {"q": "1"})]),
+        ToolResultMessage([ToolResult("a", "f", {"q": "2"}, "r")]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE["anthropic"], messages)
