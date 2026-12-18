@@ -24,7 +24,6 @@ from prism.providers.wire_ids import (
     apply_stored_ids,
     refuse_repeated_wire_ids,
     refuse_unreplayable_calls,
-    refuse_unusable_stored_ids,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -77,18 +76,11 @@ def map_messages(
     # that could not be sent: its wire call id and its tool name.
     stand_ins: list[tuple[Any, Any]] = []
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    checked = results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True))
-    # One refusal order over the whole request: unusable ids, then stored
-    # content that cannot be read as checked, then pairing, then a stored call
-    # nothing holds or answers.
-    refuse_unusable_stored_ids(checked, WireForm.RESPONSES)
-    for message in checked:
-        if isinstance(message, AssistantMessage):
-            replay = message.additional_content.get("output_items")
-            if isinstance(replay, list) and replay:
-                stored = replayable_items(replay)
-                refuse_ambiguous_stored_content(stored)
-    view = unique_wire_ids(checked, WireForm.RESPONSES)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True)),
+        WireForm.RESPONSES,
+        _refuse_unreadable_stored,
+    )
     conversation = replayable_messages(view.messages)
     stored_ids = [None] * len(system_prompts) + [
         view.stored.get(index) for index in range(len(conversation))
@@ -217,6 +209,16 @@ def _map_document(document: Document) -> dict[str, Any]:
     }
 
 
+def _refuse_unreadable_stored(message: AssistantMessage) -> None:
+    """The checks on a message's stored items that do not depend on pairing.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    replay = message.additional_content.get("output_items")
+    if isinstance(replay, list) and replay:
+        refuse_ambiguous_stored_content(replayable_items(replay))
+
+
 def _map_assistant_message(
     message: AssistantMessage,
     wire_ids: StoredIds | None = None,
@@ -225,9 +227,8 @@ def _map_assistant_message(
 ) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
+        # Checked before pairing, by _refuse_unreadable_stored.
         stored = replayable_items(replay)
-        # Checked on what is replayed, as prism-ts checks it.
-        refuse_ambiguous_stored_content(stored)
         apply_stored_ids(stored, wire_ids)
         # The same replay every other path sends for unusable arguments; then
         # each call no stored item holds, after them.

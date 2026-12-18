@@ -68,7 +68,6 @@ __all__ = [
     "mistral_wire_candidate",
     "refuse_repeated_wire_ids",
     "refuse_unreplayable_calls",
-    "refuse_unusable_stored_ids",
     "unique_wire_ids",
     "wire_candidate",
 ]
@@ -361,7 +360,11 @@ def _refuse_ambiguous(same: list[_Call]) -> None:
         raise PrismError.duplicate_tool_call_id()
 
 
-def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
+def unique_wire_ids(
+    messages: Sequence[Message],
+    form: WireForm,
+    refuse_unreadable: Callable[[AssistantMessage], None] | None = None,
+) -> WireView:
     """The messages with every call and result under its wire id.
 
     :raises PrismError: ``duplicate_tool_call_id`` when which call a result
@@ -369,6 +372,14 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
         and records in the view when stored content carries a call no tool call
         of its message holds and no result answers. Names no ids.
     """
+    # One refusal order over the whole request: unusable ids, then stored
+    # content that cannot be read as checked (the map's own checks), then
+    # pairing; a stored call nothing holds or answers is the map's last check.
+    _refuse_unusable_stored_ids(messages, form)
+    if refuse_unreadable is not None:
+        for message in messages:
+            if isinstance(message, AssistantMessage):
+                refuse_unreadable(message)
     used = _Used(_CANDIDATES[form])
     used.repeated = _repeated_call_ids(messages, form)
     view = WireView(messages=list(messages))
@@ -407,7 +418,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
     return view
 
 
-def refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> None:
+def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> None:
     """Every stored id the walk reads, checked over the whole request before any
     step is paired: a stored call or result with no usable id is refused first,
     wherever it is.
@@ -755,15 +766,8 @@ def _stored_blocks(
     """Anthropic: the turn's calls (tool_use, *_tool_use), then the calls no block
     holds; then the results in it, which pair with this turn's calls, or with
     the latest turn's when this one has none."""
-    for block in stored:
-        # A call block (tool_use, *_tool_use) or result block names its call,
-        # so it must have an id; other blocks may not.
-        if _is_call_block(block.get("type")):
-            _usable_id(block.get("id"))
-        elif _is_result_block(block.get("type")):
-            # A provider tool's result too: with no id it answers nothing.
-            _usable_id(block.get("tool_use_id"))
-    # A stored block's id, when it has one, must be one: an empty id is no id.
+    # Every call and result block has a usable id: _refuse_unusable_stored_ids
+    # checked the whole request before the walk.
     blocks = [
         (p, block)
         for p, block in enumerate(stored)

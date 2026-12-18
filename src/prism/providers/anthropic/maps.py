@@ -38,7 +38,6 @@ from prism.providers.wire_ids import (
     apply_stored_ids,
     refuse_repeated_wire_ids,
     refuse_unreplayable_calls,
-    refuse_unusable_stored_ids,
     unique_wire_ids,
 )
 from prism.tool import Tool
@@ -252,15 +251,11 @@ def map_messages(
     stand_ins: list[tuple[Any, str]] = []
 
     # Every call and result under an id of its own (see prism.providers.wire_ids).
-    checked = results_in_call_order(refuse_invalid_tool_call_ids(messages))
-    # One refusal order over the whole request: unusable ids, then stored
-    # content that cannot be read as checked, then pairing, then a stored call
-    # nothing holds or answers.
-    refuse_unusable_stored_ids(checked, WireForm.ANTHROPIC)
-    for message in checked:
-        if isinstance(message, AssistantMessage):
-            _refuse_unreadable_stored(message)
-    view = unique_wire_ids(checked, WireForm.ANTHROPIC)
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)),
+        WireForm.ANTHROPIC,
+        _refuse_unreadable_stored,
+    )
     for index, message in enumerate(replayable_messages(view.messages)):
         explicit = cache_control_from(message) if isinstance(message, _MARKABLE) else None
         # Tagged as placed through the cache API, so a tool-result block's own
@@ -549,6 +544,7 @@ def _refuse_unreadable_stored(message: AssistantMessage) -> None:
         if not all(isinstance(block, Mapping) for block in replay):
             raise PrismError.unreplayable_stored_content()
         content_blocks = replay_content_blocks(replay)
+        # Checked on what is replayed, as prism-ts checks it.
         refuse_ambiguous_stored_content(content_blocks)
         refuse_role_keys(content_blocks)
         return
@@ -574,13 +570,8 @@ def _append_assistant(
 ) -> None:
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
-        if not all(isinstance(block, Mapping) for block in replay):
-            raise PrismError.unreplayable_stored_content()
-        content_blocks = replay_content_blocks(replay)
-        # Checked on what is replayed, as prism-ts checks it.
-        refuse_ambiguous_stored_content(content_blocks)
-        refuse_role_keys(content_blocks)
-        content_blocks = _without_own_marks(content_blocks)
+        # Checked before pairing, by _refuse_unreadable_stored.
+        content_blocks = _without_own_marks(replay_content_blocks(replay))
         _replayed_tool_output_without_marks(content_blocks, message, dropped)
         # Renamed after the marks are reported, which name the stored ids.
         apply_stored_ids(content_blocks, wire_ids)
@@ -601,15 +592,8 @@ def _append_assistant(
         # Replayed as stored, so only what may be there: thinking and
         # redacted_thinking blocks. Anything else (a tool_use, a tool_result)
         # would reach the provider without any check.
-        stored = message.additional_content["thinking_blocks"]
-        if not all(
-            isinstance(block, Mapping) and block.get("type") in ("thinking", "redacted_thinking")
-            for block in stored
-        ):
-            raise PrismError.unreplayable_stored_content()
-        refuse_ambiguous_stored_content(stored)
-        refuse_role_keys(stored)
-        content.extend(_without_own_marks(stored))
+        # Checked before pairing, by _refuse_unreadable_stored.
+        content.extend(_without_own_marks(message.additional_content["thinking_blocks"]))
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 
