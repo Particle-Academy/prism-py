@@ -36,6 +36,11 @@ which. The ids as stored are never changed; only the copy a provider is sent:
   calls they hold, then the blocks holding none in stored order. On
   Responses, a call no stored item holds is sent after them, and takes ids
   after them.
+- A call whose arguments cannot be read is compared with nothing. One a
+  stored call anywhere in the request is under the id of (on Responses, the
+  call id), and that no stored entry holds, is refused as malformed before
+  any id is judged; one no stored call claims, sent after stored content and
+  answered, is sent with no arguments.
 - :func:`refuse_repeated_wire_ids` checks the body as built: no call id, item
   id or result id in it appears twice.
 
@@ -206,6 +211,11 @@ class _Call:
     #: Such an entry sharing an id with a tool call of its message: it takes
     #: no result, so a result beyond that call's is refused as surplus.
     takes_no_result: bool = False
+    #: The tool call this is, when no stored entry holds it.
+    tool_call: ToolCall | None = None
+    #: Where a call sent after its message's stored content is in
+    #: ``WireView.appended``: (message index, position).
+    appended_at: tuple[int, int] | None = None
 
 
 @dataclass
@@ -383,6 +393,7 @@ def unique_wire_ids(
             if isinstance(message, AssistantMessage):
                 refuse_unreadable(message)
     _refuse_stored_calls_under_another_name(messages, form)
+    claims = _stored_claims(messages, form)
     used = _Used(_CANDIDATES[form])
     used.repeated_ids, used.repeated_call_ids = _repeated_call_ids(messages, form)
     view = WireView(messages=list(messages))
@@ -405,8 +416,9 @@ def unique_wire_ids(
                 in_run = False
 
     # Stored content holding no call, whose arguments cannot be read and that
-    # nothing answers, is malformed: refused before any id it shares with a
-    # call is judged ambiguous.
+    # nothing answers, is malformed; so is a call with arguments that cannot
+    # be read that a stored entry claims, compared with nothing. Both are
+    # refused before any id they share is judged ambiguous.
     for calls in carried:
         for call in calls:
             if (
@@ -417,6 +429,12 @@ def unique_wire_ids(
             ):
                 name = call.name if isinstance(call.name, str) else ""
                 raise PrismError.malformed_tool_call_arguments(name)
+            if (
+                call.tool_call is not None
+                and call.arguments is None
+                and claims.claim(call.tool_call)
+            ):
+                _refuse_as_itself(call.tool_call)
     for calls in carried:
         by_id: dict[tuple[bool, str], list[_Call]] = {}
         for call in calls:
@@ -431,7 +449,73 @@ def unique_wire_ids(
         if any(call.holds_no_call and not call.server and not call.answered for call in calls):
             view.unheld_unanswered = True
 
+    # A call sent after stored content, answered, whose arguments cannot be
+    # sent, goes with none: no stored entry claims it (refused above).
+    for calls in carried:
+        for call in calls:
+            if call.appended_at is not None and call.answered and call.tool_call is not None:
+                at, position = call.appended_at
+                view.appended[at][position] = _without_unusable_arguments(
+                    view.appended[at][position]
+                )
+
     return view
+
+
+def _refuse_as_itself(tool_call: ToolCall) -> None:
+    """Refuse a call with arguments that cannot be read with its own refusal.
+
+    :raises PrismError: ``malformed_tool_call_arguments``, or the refusal
+        reading its arguments gives.
+    """
+    tool_call.decoded_arguments()
+    raise PrismError.malformed_tool_call_arguments(tool_call.name)
+
+
+def _without_unusable_arguments(tool_call: ToolCall) -> ToolCall:
+    """The call with unusable arguments replaced by none; any other kept as it is."""
+    try:
+        return tool_call.without_malformed_arguments()
+    except PrismError:
+        return tool_call
+
+
+@dataclass
+class _Claims:
+    """The ids the stored calls of a whole request are under."""
+
+    form: WireForm
+    ids: set[str] = field(default_factory=set)
+    call_ids: set[str] = field(default_factory=set)
+
+    def claim(self, tool_call: ToolCall) -> bool:
+        """Whether a stored call is under this call's id (on Responses, its
+        call id, or its id when it has no result id)."""
+        if self.form is not WireForm.RESPONSES:
+            return tool_call.id in self.ids
+        if _own_call_id(tool_call) in self.call_ids:
+            return True
+        return not _is_id(tool_call.result_id) and tool_call.id in self.ids
+
+
+def _stored_claims(messages: Sequence[Message], form: WireForm) -> _Claims:
+    """Every id a stored call in the request is under: on Anthropic a call
+    block's id; on Responses a function_call's call id and item id."""
+    claims = _Claims(form)
+    responses = form is WireForm.RESPONSES
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for entry in _stored_list(message, form) or ():
+            kind = entry.get("type")
+            if responses and kind == "function_call":
+                if _is_id(entry.get("call_id")):
+                    claims.call_ids.add(entry["call_id"])
+                if _is_id(entry.get("id")):
+                    claims.ids.add(entry["id"])
+            elif not responses and _is_call_block(kind) and _is_id(entry.get("id")):
+                claims.ids.add(entry["id"])
+    return claims
 
 
 def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> None:
@@ -464,7 +548,8 @@ def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> 
 def _refuse_stored_calls_under_another_name(messages: Sequence[Message], form: WireForm) -> None:
     """A stored call under a call's id (on Responses, its call id) names that
     call's tool: under another tool's name it is not the call's record, and is
-    refused before any step is paired, whatever its arguments.
+    refused before any step is paired, whatever its arguments, when the call's
+    arguments can be read.
 
     :raises PrismError: ``unreplayable_stored_content``
     """
@@ -478,7 +563,8 @@ def _refuse_stored_calls_under_another_name(messages: Sequence[Message], form: W
         names: dict[str, set[str]] = {}
         for call in message.tool_calls:
             key = _own_call_id(call) if responses else call.id
-            if _is_id(key):
+            # A call whose arguments cannot be read is compared with nothing.
+            if _is_id(key) and _canonical_arguments(call.name, call.arguments) is not None:
                 names.setdefault(key, set()).add(call.name)
         for entry in stored:
             if entry.get("type") != ("function_call" if responses else "tool_use"):
@@ -526,6 +612,7 @@ def _assistant(
             pairs_as=tool_call.id if _is_id(tool_call.id) else None,
             name=tool_call.name,
             arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+            tool_call=tool_call,
         )
         if form is WireForm.RESPONSES:
             call.call_id = _sendable_call_id(tool_call.result_id, tool_call.id)
@@ -785,6 +872,8 @@ def _stored_items(
             call_id=_sendable_call_id(tool_call.result_id, tool_call.id),
             name=tool_call.name,
             arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+            tool_call=tool_call,
+            appended_at=(index, len(appended)),
         )
         call.wire_call_id, call.wire_id = _claim_responses(used, call.call_id or "", tool_call.id)
         wire_id = tool_call.id if call.wire_id is None else call.wire_id
@@ -861,6 +950,8 @@ def _stored_blocks(
                 wire_id=wire_id,
                 name=tool_call.name,
                 arguments=_canonical_arguments(tool_call.name, tool_call.arguments),
+                tool_call=tool_call,
+                appended_at=(index, len(appended)),
             )
         )
         appended.append(tool_call if wire_id == tool_call.id else replace(tool_call, id=wire_id))
