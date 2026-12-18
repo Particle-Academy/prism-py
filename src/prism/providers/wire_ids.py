@@ -382,6 +382,7 @@ def unique_wire_ids(
         for message in messages:
             if isinstance(message, AssistantMessage):
                 refuse_unreadable(message)
+    _refuse_stored_calls_under_another_name(messages, form)
     used = _Used(_CANDIDATES[form])
     used.repeated_ids, used.repeated_call_ids = _repeated_call_ids(messages, form)
     view = WireView(messages=list(messages))
@@ -458,6 +459,33 @@ def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> 
                 _usable_id(entry.get("id"))
             elif _is_result_block(kind):
                 _usable_id(entry.get("tool_use_id"))
+
+
+def _refuse_stored_calls_under_another_name(messages: Sequence[Message], form: WireForm) -> None:
+    """A stored call under a call's id (on Responses, its call id) names that
+    call's tool: under another tool's name it is not the call's record, and is
+    refused before any step is paired, whatever its arguments.
+
+    :raises PrismError: ``unreplayable_stored_content``
+    """
+    responses = form is WireForm.RESPONSES
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        stored = _stored_list(message, form)
+        if not stored:
+            continue
+        names: dict[str, set[str]] = {}
+        for call in message.tool_calls:
+            key = _own_call_id(call) if responses else call.id
+            if _is_id(key):
+                names.setdefault(key, set()).add(call.name)
+        for entry in stored:
+            if entry.get("type") != ("function_call" if responses else "tool_use"):
+                continue
+            key = entry.get("call_id" if responses else "id")
+            if key in names and entry.get("name") not in names[key]:
+                raise PrismError.unreplayable_stored_content()
 
 
 def _stored_list(message: AssistantMessage, form: WireForm) -> list[Mapping[str, Any]] | None:
@@ -596,8 +624,8 @@ def _tie(
 ) -> dict[int, int]:
     """Per call, by its place in the message, the position of the stored entry holding it.
 
-    An entry holds a call when a pass finds them the same id and their
-    arguments are the same. Arguments that cannot be read are no arguments,
+    An entry holds a call when a pass finds them the same id, the same tool
+    name and the same arguments. Arguments that cannot be read are no arguments,
     so they are never the same as any: an entry and a call with such
     arguments tie only as the provider's own record of that call, with the
     same id, the same tool name and the same raw text. Each pass runs over
@@ -611,20 +639,22 @@ def _tie(
         for position, entry in entries
     }
     for entry_id, call_id in passes:
-        free: dict[tuple[str, str], deque[int]] = {}
+        free: dict[tuple[str, str, str], deque[int]] = {}
         # Unusable arguments, by id, tool name and raw text.
         free_unusable: dict[tuple[str, str, str], deque[int]] = {}
         for position, entry in entries:
             key = entry_id(entry)
             if position in taken or not _is_id(key):
                 continue
+            name = entry.get("name")
+            if not isinstance(name, str):
+                continue
             held = held_arguments[position]
             if held is not None:
-                free.setdefault((key, held), deque()).append(position)
+                free.setdefault((key, name, held), deque()).append(position)
                 continue
             raw = ToolCall.storable_arguments(entry.get(arguments_key))
-            name = entry.get("name")
-            if isinstance(raw, str) and isinstance(name, str):
+            if isinstance(raw, str):
                 free_unusable.setdefault((key, name, raw), deque()).append(position)
         for at, tool_call in enumerate(tool_calls):
             key = call_id(tool_call)
@@ -632,7 +662,7 @@ def _tie(
                 continue
             wanted = _canonical_arguments(tool_call.name, tool_call.arguments)
             if wanted is not None:
-                positions = free.get((key, wanted))
+                positions = free.get((key, tool_call.name, wanted))
             elif isinstance(tool_call.arguments, str):
                 positions = free_unusable.get((key, tool_call.name, tool_call.arguments))
             else:

@@ -404,7 +404,7 @@ def test_a_block_with_a_tool_use_id_and_no_input_is_all_tool_output(recorder: Re
         recorder,
         [
             {
-                "type": "evil_use",
+                "type": "other_use",
                 "tool_use_id": "x",
                 "content": [{"type": "text", "text": "t", "cache_control": dict(_MARK)}],
             }
@@ -414,7 +414,13 @@ def test_a_block_with_a_tool_use_id_and_no_input_is_all_tool_output(recorder: Re
 
     assert _keys_folding_to_the_mark(sent) == 0
     assert [mark.to_dict() for mark in heard] == [
-        {"origin": "tool_output", "reason": "tool_output", "type": "evil_use", "id": "x", "step": 0}
+        {
+            "origin": "tool_output",
+            "reason": "tool_output",
+            "type": "other_use",
+            "id": "x",
+            "step": 0,
+        }
     ]
 
 

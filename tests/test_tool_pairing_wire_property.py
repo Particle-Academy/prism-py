@@ -15,7 +15,7 @@ Anthropic, judging a result by the id it names:
   - no two tool_use blocks, and no two tool_results, share an id;
   - each tool_result goes out under the id its result names, and when a call of
     the request has that id, the tool_use sent under it has the name and input
-    of such a call (never a stored decoy's);
+    of such a call (never a stored entry under another name);
   - no call (by id, name and input) and no result is dropped.
 Both: the unanswered calls sent, counted by arguments, never outnumber the
 tool calls made with those arguments, so stored content never carries a call of
@@ -344,7 +344,7 @@ def _pair_every_result(seed: int, examples: int) -> None:
                 if not clean and rnd() < 0.5:
                     target = pick(calls)
                     kind = pick(["input", "name", "id", "malformed"])
-                    decoy_input = {"d": 2} if target.malformed else target.args
+                    stray_input = {"d": 2} if target.malformed else target.args
                     if kind == "malformed":
                         stored_malformed = True
                     if kind == "input":
@@ -362,7 +362,7 @@ def _pair_every_result(seed: int, examples: int) -> None:
                                 "type": "tool_use",
                                 "id": target.call.id,
                                 "name": "other",
-                                "input": decoy_input,
+                                "input": stray_input,
                             }
                         )
                     elif kind == "id":
@@ -371,7 +371,7 @@ def _pair_every_result(seed: int, examples: int) -> None:
                                 "type": "tool_use",
                                 "id": pick([*POOL, fresh("toolu_")]),
                                 "name": target.name,
-                                "input": decoy_input,
+                                "input": stray_input,
                             }
                         )
                     else:
@@ -552,10 +552,10 @@ def _pair_every_result(seed: int, examples: int) -> None:
                     # A stray result may answer a stored item that holds no
                     # call; a result of a call never.
                     # (A stand-in goes out with {}, as a malformed call does.)
-                    decoy = not any(
+                    stray = not any(
                         is_call(under.get("name"), args_of(under), d) for d in all_calls
                     ) or (args_of(under) == "{}" and stored_malformed)
-                    if decoy and answers.content.startswith("stray "):
+                    if stray and answers.content.startswith("stray "):
                         continue
                     if not any(is_call(under.get("name"), args_of(under), d) for d in named):
                         fails.append(
@@ -608,10 +608,10 @@ def _pair_every_result(seed: int, examples: int) -> None:
                     # A stray result may answer a stored block that holds no
                     # call (it sent under one of the id's wire ids, in order);
                     # a result of a call never.
-                    decoy = use is not None and not any(
+                    stray = use is not None and not any(
                         is_call(use.get("name"), _text(use.get("input")), d) for d in all_calls
                     )
-                    if decoy and answers.content.startswith("stray "):
+                    if stray and answers.content.startswith("stray "):
                         continue
                     if use is None or not any(
                         is_call(use.get("name"), _text(use.get("input")), d) for d in named

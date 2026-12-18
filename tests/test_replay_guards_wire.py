@@ -524,7 +524,7 @@ def test_openai_a_stored_function_call_whose_ids_cannot_be_sent_is_refused(
 
 
 @pytest.mark.parametrize("call_id", ["absent", None, ""])
-@pytest.mark.parametrize("item_id", ["fc_0", "fc_1"], ids=["own item id", "decoy item id"])
+@pytest.mark.parametrize("item_id", ["fc_0", "fc_1"], ids=["own item id", "item id of the call"])
 def test_openai_a_stored_function_call_with_no_call_id_is_refused(
     call_id: Any, item_id: str
 ) -> None:

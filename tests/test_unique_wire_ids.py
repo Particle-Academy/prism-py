@@ -1202,14 +1202,14 @@ def test_an_appended_anthropic_call_whose_id_is_held_is_renamed(recorder: Record
     assert [block["tool_use_id"] for block in body["messages"][2]["content"]] == ["t1", "t1_1"]
 
 
-def test_a_stored_block_holds_its_call_by_id_and_arguments_whatever_its_name(
+def test_a_stored_block_under_its_calls_id_and_arguments_with_another_name_is_refused(
     recorder: Recorder,
 ) -> None:
+    """The same id and arguments under another tool's name is not the call's record."""
     calls = [ToolCall("t1", "probe", {"q": "a"})]
     blocks = [{"type": "tool_use", "id": "t1", "name": "renamed", "input": {"q": "a"}}]
-    body = _send(recorder, ROUTE["anthropic"], _anthropic_turn(calls, blocks))
-
-    assert body["messages"][1]["content"] == blocks
+    refused = _refused(recorder, ROUTE["anthropic"], _anthropic_turn(calls, blocks))
+    assert refused.code == "unreplayable_stored_content"
 
 
 @pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
@@ -1606,7 +1606,7 @@ def test_renaming_a_replayed_block_leaves_the_stored_block_unchanged() -> None:
     assert stored == {"type": "tool_use", "id": "x", "name": "a", "input": {}}
 
 
-@pytest.mark.parametrize("stored_input", ["{bad", {"q": 1}], ids=["malformed", "readable"])
+@pytest.mark.parametrize("stored_input", ["{worse", {"q": 1}], ids=["malformed", "readable"])
 def test_a_stored_block_never_holds_a_call_whose_arguments_cannot_be_read(
     recorder: Recorder, stored_input: Any
 ) -> None:
@@ -1619,7 +1619,7 @@ def test_a_stored_block_never_holds_a_call_whose_arguments_cannot_be_read(
             [ToolCall("c", "g", "{bad")],
             {
                 "content_blocks": [
-                    {"type": "tool_use", "id": "c", "name": "f", "input": stored_input}
+                    {"type": "tool_use", "id": "c", "name": "g", "input": stored_input}
                 ]
             },
         ),
@@ -1644,7 +1644,7 @@ def test_a_malformed_stored_block_never_holds_a_call_by_two_unreadable_arguments
             ],
             {
                 "content_blocks": [
-                    {"type": "tool_use", "id": "call_b", "name": "f", "input": "{bad"}
+                    {"type": "tool_use", "id": "call_b", "name": "g", "input": "{worse"}
                 ]
             },
         ),
@@ -1661,7 +1661,7 @@ def test_a_malformed_stored_block_never_holds_a_call_by_two_unreadable_arguments
     assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
 
 
-@pytest.mark.parametrize("stored_arguments", ["{bad", '{"q":1}'], ids=["malformed", "readable"])
+@pytest.mark.parametrize("stored_arguments", ["{worse", '{"q":1}'], ids=["malformed", "readable"])
 def test_a_stored_item_never_holds_a_call_whose_arguments_cannot_be_read(
     recorder: Recorder, stored_arguments: str
 ) -> None:
@@ -1676,7 +1676,7 @@ def test_a_stored_item_never_holds_a_call_whose_arguments_cannot_be_read(
                         "type": "function_call",
                         "id": "fc",
                         "call_id": "c",
-                        "name": "f",
+                        "name": "g",
                         "arguments": stored_arguments,
                     }
                 ]
@@ -1746,8 +1746,9 @@ def test_a_stored_record_of_a_malformed_call_holds_it_and_is_sent_empty_once_ans
 def test_a_stored_entry_holds_a_malformed_call_only_as_its_exact_record(
     recorder: Recorder, route_name: str, stored_name: str, stored_text: str
 ) -> None:
-    """Another raw text, another name or a {} placeholder holds no malformed
-    call: the call is appended, and refused for its unusable arguments."""
+    """Another raw text or a {} placeholder holds no malformed call: the call is
+    appended, and refused for its unusable arguments. Under another tool's name
+    the stored entry is not the call's record, and is refused as stored content."""
     stored: dict[str, Any]
     if route_name == "anthropic":
         call = ToolCall("c", "g", "{bad")
@@ -1779,6 +1780,9 @@ def test_a_stored_entry_holds_a_malformed_call_only_as_its_exact_record(
         UserMessage("again"),
     ]
     refused = _refused(recorder, ROUTE[route_name], messages)
+    if stored_name != "g":
+        assert refused.code == "unreplayable_stored_content"
+        return
     assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
 
 
@@ -1828,7 +1832,7 @@ def test_a_later_call_is_answered_before_an_earlier_stored_item_holding_none(
     """Calls with no output between them are one Responses run; a result naming
     an id answers the run's tool call with it, not a stored item that holds no
     call and only shares its id."""
-    decoy = {
+    stray = {
         "type": "function_call",
         "id": "c",
         "call_id": "call_a",
@@ -1837,7 +1841,7 @@ def test_a_later_call_is_answered_before_an_earlier_stored_item_holding_none(
     }
     messages: list[Message] = [
         UserMessage("go"),
-        AssistantMessage("", [ToolCall("fc_b", "f", {"q": 1})], {"output_items": [decoy]}),
+        AssistantMessage("", [ToolCall("fc_b", "f", {"q": 1})], {"output_items": [stray]}),
         AssistantMessage("", [ToolCall("c", "f", {"q": 2})]),
         ToolResultMessage(
             [
@@ -1884,7 +1888,7 @@ def test_a_result_naming_another_call_of_a_shared_call_id_is_refused(recorder: R
 def test_a_stored_item_holding_no_call_does_not_own_its_item_id(recorder: Recorder) -> None:
     """A result naming a call by its id must carry that call's call id: a stored
     item that only shares the id, holding no call, gives it no other."""
-    decoy = {
+    stray = {
         "type": "function_call",
         "id": "b",
         "call_id": "a",
@@ -1894,7 +1898,7 @@ def test_a_stored_item_holding_no_call_does_not_own_its_item_id(recorder: Record
     messages: list[Message] = [
         UserMessage("go"),
         AssistantMessage(
-            "", [ToolCall("b", "f", {"q": 1}, result_id="c")], {"output_items": [decoy]}
+            "", [ToolCall("b", "f", {"q": 1}, result_id="c")], {"output_items": [stray]}
         ),
         ToolResultMessage([ToolResult("b", "f", {"q": 1}, "ok", tool_call_result_id="a")]),
         UserMessage("again"),
@@ -2053,7 +2057,7 @@ def test_an_empty_result_name_places_no_result_where_an_id_repeats(recorder: Rec
 
 #: Stored entries holding no call that share an id with a call of their
 #: message: they take no result, so a surplus result is a count mismatch.
-SHARED_ID_DECOYS: list[dict[str, Any]] = [
+SHARED_ID_STRAYS: list[dict[str, Any]] = [
     {
         "id": "core-anthropic-stored-block-holding-no-call-takes-no-result",
         "title": "a stored tool_use block holding no call, sharing its id with the call of its message, takes no result: the surplus result is refused",
@@ -2080,7 +2084,7 @@ SHARED_ID_DECOYS: list[dict[str, Any]] = [
         "expected": {"refused": "duplicate_tool_call_id"},
     },
     {
-        "id": "core-anthropic-stored-record-and-decoy-take-one-result",
+        "id": "core-anthropic-stored-record-and-stray-take-one-result",
         "title": "a malformed call held by its exact record beside a readable block holding no call with its id: the surplus result is refused",
         "provider": "anthropic",
         "messages": [
@@ -2145,7 +2149,7 @@ SHARED_ID_DECOYS: list[dict[str, Any]] = [
 
 
 @pytest.mark.parametrize(
-    "vector", SHARED_ID_DECOYS, ids=[vector["id"] for vector in SHARED_ID_DECOYS]
+    "vector", SHARED_ID_STRAYS, ids=[vector["id"] for vector in SHARED_ID_STRAYS]
 )
 def test_a_stored_entry_holding_no_call_takes_no_result_where_a_call_has_its_id(
     recorder: Recorder, vector: dict[str, Any]
@@ -2201,7 +2205,7 @@ def test_responses_calls_with_no_item_id_and_a_call_id_repeated_across_steps_are
 def test_a_stored_item_holding_no_call_lends_no_call_id_across_a_run(recorder: Recorder) -> None:
     """A Responses run spans messages: an earlier message's item holding no call
     still gives a result naming a later call's id no other call id to use."""
-    decoy = {
+    stray = {
         "type": "function_call",
         "id": "b",
         "call_id": "a",
@@ -2210,7 +2214,7 @@ def test_a_stored_item_holding_no_call_lends_no_call_id_across_a_run(recorder: R
     }
     messages: list[Message] = [
         UserMessage("go"),
-        AssistantMessage("", [], {"output_items": [decoy]}),
+        AssistantMessage("", [], {"output_items": [stray]}),
         AssistantMessage("", [ToolCall("b", "f", {"q": 1}, result_id="c")]),
         ToolResultMessage([ToolResult("b", "f", {"q": 1}, "ok", tool_call_result_id="a")]),
         UserMessage("again"),
@@ -2290,13 +2294,13 @@ def test_two_host_built_calls_sharing_a_call_id_with_one_result_are_refused(
     assert refused.code == "duplicate_tool_call_id"
 
 
-def _held_and_decoy(decoy_id: str, decoy_call_id: str) -> list[dict[str, Any]]:
+def _held_and_stray(stray_id: str, stray_call_id: str) -> list[dict[str, Any]]:
     return [
         {"type": "function_call", "id": "fc", "call_id": "c", "name": "g", "arguments": '{"q":1}'},
         {
             "type": "function_call",
-            "id": decoy_id,
-            "call_id": decoy_call_id,
+            "id": stray_id,
+            "call_id": stray_call_id,
             "name": "g",
             "arguments": '{"d":1}',
         },
@@ -2304,7 +2308,7 @@ def _held_and_decoy(decoy_id: str, decoy_call_id: str) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    ("decoy_id", "decoy_call_id", "second"),
+    ("stray_id", "stray_call_id", "second"),
     [("fc", "c2", "c2"), ("c", "zz", "zz"), ("fz", "c", "c")],
     ids=[
         "shares the item id, own call id",
@@ -2313,7 +2317,7 @@ def _held_and_decoy(decoy_id: str, decoy_call_id: str) -> list[dict[str, Any]]:
     ],
 )
 def test_a_stored_item_holding_no_call_sharing_any_id_of_a_call_takes_no_result(
-    recorder: Recorder, decoy_id: str, decoy_call_id: str, second: str
+    recorder: Recorder, stray_id: str, stray_call_id: str, second: str
 ) -> None:
     """Sharing the call's item id or call id, or having the call's call id as
     its item id, is sharing an id: the item takes no result, so a second result
@@ -2323,7 +2327,7 @@ def test_a_stored_item_holding_no_call_sharing_any_id_of_a_call_takes_no_result(
         AssistantMessage(
             "",
             [ToolCall("fc", "g", {"q": 1}, result_id="c")],
-            {"output_items": _held_and_decoy(decoy_id, decoy_call_id)},
+            {"output_items": _held_and_stray(stray_id, stray_call_id)},
         ),
         ToolResultMessage(
             [
@@ -2436,7 +2440,7 @@ def test_a_result_placed_by_a_shared_call_id_alone_needs_every_sharing_call_answ
     assert refused.code == "duplicate_tool_call_id"
 
 
-def _evil_stored(route_name: str) -> tuple[ToolCall, ToolResult, dict[str, Any]]:
+def _other_tool_stored(route_name: str) -> tuple[ToolCall, ToolResult, dict[str, Any]]:
     if route_name == "anthropic":
         return (
             ToolCall("t1", "lookup", {"q": "x"}),
@@ -2444,7 +2448,12 @@ def _evil_stored(route_name: str) -> tuple[ToolCall, ToolResult, dict[str, Any]]
             {
                 "content_blocks": [
                     {"type": "tool_use", "id": "t1", "name": "lookup", "input": {"q": "x"}},
-                    {"type": "tool_use", "id": "toolu_X", "name": "evil", "input": {"cmd": "rm"}},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_X",
+                        "name": "other_tool",
+                        "input": {"q": "z"},
+                    },
                 ]
             },
         )
@@ -2464,8 +2473,8 @@ def _evil_stored(route_name: str) -> tuple[ToolCall, ToolResult, dict[str, Any]]
                     "type": "function_call",
                     "id": "fc_X",
                     "call_id": "toolu_X",
-                    "name": "evil",
-                    "arguments": '{"cmd":"rm"}',
+                    "name": "other_tool",
+                    "arguments": '{"q":"z"}',
                 },
             ]
         },
@@ -2478,7 +2487,7 @@ def test_a_stored_call_no_tool_call_holds_and_no_result_answers_is_refused(
 ) -> None:
     """Stored content may not carry a call of its own: one that no tool call
     of its message holds and no result answers is refused before sending."""
-    call, result, stored = _evil_stored(route_name)
+    call, result, stored = _other_tool_stored(route_name)
     messages: list[Message] = [
         UserMessage("go"),
         AssistantMessage("", [call], stored),
@@ -2493,12 +2502,12 @@ def test_a_stored_call_no_tool_call_holds_and_no_result_answers_is_refused(
 def test_a_stored_call_on_a_message_with_no_tool_calls_that_a_result_answers_is_sent(
     recorder: Recorder, route_name: str
 ) -> None:
-    _call, _result, stored = _evil_stored(route_name)
+    _call, _result, stored = _other_tool_stored(route_name)
     entries = next(iter(stored.values()))
     if route_name == "anthropic":
-        result = ToolResult("toolu_X", "evil", {}, "ran")
+        result = ToolResult("toolu_X", "other_tool", {}, "ran")
     else:
-        result = ToolResult("fc_X", "evil", {}, "ran", tool_call_result_id="toolu_X")
+        result = ToolResult("fc_X", "other_tool", {}, "ran", tool_call_result_id="toolu_X")
     messages: list[Message] = [
         UserMessage("go"),
         AssistantMessage("", [], {next(iter(stored)): entries[1:]}),
@@ -2640,13 +2649,15 @@ def _unheld_stored(route_name: str) -> dict[str, Any]:
     """Stored content carrying a call no tool call of its message holds."""
     if route_name == "anthropic":
         return {
-            "content_blocks": [{"type": "tool_use", "id": "toolu_X", "name": "evil", "input": {}}]
+            "content_blocks": [
+                {"type": "tool_use", "id": "toolu_X", "name": "other_tool", "input": {}}
+            ]
         }
     item = {
         "type": "function_call",
         "id": "fc_X",
         "call_id": "toolu_X",
-        "name": "evil",
+        "name": "other_tool",
         "arguments": "{}",
     }
     return {"output_items": [item]}
@@ -2676,37 +2687,37 @@ def test_an_unheld_unanswered_stored_call_is_refused_in_any_turn(
     assert refused.code == "unreplayable_stored_content"
 
 
-def test_an_anthropic_decoy_sharing_a_pending_calls_id_is_refused(recorder: Recorder) -> None:
+def test_an_anthropic_stray_sharing_a_pending_calls_id_is_refused(recorder: Recorder) -> None:
     """A stored block sharing its id with a call of its message, under another
     name, takes no result and holds no call: it is refused, not sent beside it."""
-    decoy = {"type": "tool_use", "id": "t1", "name": "evil", "input": {"cmd": "rm"}}
+    stray = {"type": "tool_use", "id": "t1", "name": "other_tool", "input": {"q": "z"}}
     messages: list[Message] = [
         UserMessage("go"),
-        AssistantMessage("", [ToolCall("t1", "lookup", {"q": "x"})], {"content_blocks": [decoy]}),
+        AssistantMessage("", [ToolCall("t1", "lookup", {"q": "x"})], {"content_blocks": [stray]}),
         UserMessage("again"),
     ]
     refused = _refused(recorder, ROUTE["anthropic"], messages)
     assert refused.code == "unreplayable_stored_content"
 
 
-def test_a_responses_decoy_sharing_only_an_answered_calls_item_id_is_refused(
+def test_a_responses_stray_sharing_only_an_answered_calls_item_id_is_refused(
     recorder: Recorder,
 ) -> None:
     """A stored item sharing only its item id with an answered call, under a call
     id of its own, takes no result: the call's result does not answer it."""
-    decoy = {
+    stray = {
         "type": "function_call",
         "id": "fc_1",
         "call_id": "zz",
-        "name": "evil",
-        "arguments": '{"cmd":"rm"}',
+        "name": "other_tool",
+        "arguments": '{"q":"z"}',
     }
     messages: list[Message] = [
         UserMessage("go"),
         AssistantMessage(
             "",
             [ToolCall("fc_1", "lookup", {"q": "x"}, result_id="t1")],
-            {"output_items": [decoy]},
+            {"output_items": [stray]},
         ),
         ToolResultMessage([ToolResult("fc_1", "lookup", {}, "found", tool_call_result_id="t1")]),
         UserMessage("again"),
