@@ -33,7 +33,7 @@ from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: prism-parity tools/harness-wire-ids/wire-id-vectors.json, byte for byte.
-VECTORS_SHA256 = "0454a1f07cf43339afcca7e140bfa14cdcad8c7302c693f7b7d3290129fa4fc6"
+VECTORS_SHA256 = "75d28fe84922fe2e9b8397c900ff05ca9159e799f97141ceae9c0236f581238b"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
