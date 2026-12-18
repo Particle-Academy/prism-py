@@ -329,3 +329,22 @@ def test_openai_a_stored_item_key_is_judged_by_the_text_it_holds(key: str) -> No
         [_call("fc_1", "call_1")], [_result("fc_1", "call_1")], {"output_items": [item]}
     )
     _refused(send("openai", messages), "unreplayable_stored_content")
+
+
+class _Distinct(str):
+    """Text that a mapping keeps apart from other keys holding the same text."""
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    def __ne__(self, other: object) -> bool:
+        return self is not other
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_two_attribute_keys_holding_the_same_text_are_refused(route: str) -> None:
+    attributes: dict[str, Any] = {"name": "bob", _Distinct("name"): "eve"}
+    assert len(attributes) == 2
+    _refused(send(route, [UserMessage("hi", [], attributes)]), "reserved_message_attribute")
