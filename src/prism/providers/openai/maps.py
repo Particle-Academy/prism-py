@@ -418,6 +418,11 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
     )
 
 
+def _item_id(value: Any) -> str:
+    """A Responses item id as received; "" (no item id) when it has none."""
+    return value if isinstance(value, str) else ""
+
+
 def map_tool_calls(
     items: Sequence[Mapping[str, Any]],
     reasonings: Sequence[Mapping[str, Any]] | None = None,
@@ -425,7 +430,9 @@ def map_tool_calls(
     """Build tool calls out of the ``function_call`` items of an output list."""
     return [
         ToolCall(
-            id=resolve_tool_call_id(data_get(item, "id"), "openai"),
+            # The item id as given, none when absent: only the call id, which
+            # results pair by, is minted.
+            id=_item_id(data_get(item, "id")),
             name=data_get(item, "name"),
             arguments=ToolCall.storable_arguments(data_get(item, "arguments")),
             result_id=resolve_tool_call_id(data_get(item, "call_id"), "openai"),

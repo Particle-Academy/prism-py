@@ -41,7 +41,6 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import pytest
-
 from tests.replay_wire import send
 
 from prism.value_objects import ToolCall, ToolResult
@@ -730,10 +729,11 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                     call = own[nth]
                     position = next(k for k, c in enumerate(calls) if c is call)
                     result_args = _text(result.args)
+                    # Only absent or {} arguments make no claim: concrete ones
+                    # contradict a call whose own cannot be read.
                     if result.tool_name != call.name or (
                         result_args != "{}"
-                        and not drawn[position][1]
-                        and result_args != _text(call.arguments)
+                        and (drawn[position][1] or result_args != _text(call.arguments))
                     ):
                         must_refuse = True
             inject = rnd() < 0.05

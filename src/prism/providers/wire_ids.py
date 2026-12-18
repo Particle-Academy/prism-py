@@ -696,9 +696,9 @@ def _stored_blocks(
     holds; then the results in it, which pair with this turn's calls, or with
     the latest turn's when this one has none."""
     for block in stored:
-        # A tool_use or tool_result block names its call, so it must have an
-        # id; other blocks may not.
-        if block.get("type") == "tool_use":
+        # A call block (tool_use, *_tool_use) or result block names its call,
+        # so it must have an id; other blocks may not.
+        if _is_call_block(block.get("type")):
             _usable_id(block.get("id"))
         elif _is_result_block(block.get("type")):
             # A provider tool's result too: with no id it answers nothing.
@@ -837,8 +837,9 @@ def _contradicts(result: ToolResult, call: _Call) -> bool:
     """Whether a result states an id, a name or arguments other than its call's.
 
     A result found by call id that names another call by its own id
-    contradicts it. A result stating no name, or no arguments, says nothing
-    either way; nor does a call whose own arguments cannot be read.
+    contradicts it. A result stating no name says nothing about the name; only
+    absent arguments, or ``{}``, say nothing about the arguments, so concrete
+    arguments contradict a call or stored entry whose own cannot be read.
     """
     named = result.tool_call_id
     if _is_id(named) and named not in (call.pairs_as, call.call_id):
@@ -846,8 +847,8 @@ def _contradicts(result: ToolResult, call: _Call) -> bool:
     name = result.tool_name
     if isinstance(name, str) and name and isinstance(call.name, str) and call.name != name:
         return True
-    if result.args and call.arguments is not None:
-        return _canonical_arguments(name, result.args) != call.arguments
+    if result.args:
+        return call.arguments is None or _canonical_arguments(name, result.args) != call.arguments
     return False
 
 
