@@ -199,14 +199,20 @@ def test_a_replayed_output_item_with_the_mark_key_in_another_case_is_refused(
 
 
 def _answers(blocks: list[Any]) -> list[ToolResultMessage]:
-    """A result for each stored client call: stored content carries no call of
-    its own that nothing answers."""
+    """A result for each stored client call no stored result answers: stored
+    content carries no call of its own that nothing answers."""
+    answered = {
+        block.get("tool_use_id")
+        for block in blocks
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    }
     results = [
         ToolResult(block["id"], str(block.get("name", "")), {}, "ok")
         for block in blocks
         if isinstance(block, dict)
         and block.get("type") == "tool_use"
         and isinstance(block.get("id"), str)
+        and block["id"] not in answered
     ]
     return [ToolResultMessage(results)] if results else []
 
@@ -385,7 +391,9 @@ def test_a_replayed_result_reports_every_mark_its_own_included_under_its_tool_us
         assert raised.value.code == "invalid_tool_call_id"
         assert recorder.requests == []
         return
-    sent = _replayed(recorder, [block], heard.extend)
+    # A client result answers a call of the request.
+    call = [{"type": "tool_use", "id": "use_0", "name": "lookup", "input": {}}]
+    sent = _replayed(recorder, [*(call if kind == "tool_result" else []), block], heard.extend)
 
     assert _keys_folding_to_the_mark(sent) == 0
     expected = {

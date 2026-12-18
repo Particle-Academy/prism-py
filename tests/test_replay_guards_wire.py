@@ -421,13 +421,11 @@ UNRESOLVED: list[tuple[str, list[Message]]] = [
 ]
 
 
+#: A request continuing a stored response: a result before any assistant
+#: turn may answer a call of that response.
+CONTINUES = {"previous_response_id": "resp_0"}
+
 SENT_UNDER_A_DERIVED_ID: list[tuple[str, list[Message], list[tuple[Any, Any, Any]]]] = [
-    (
-        # A result naming no call goes out under its result id, else its own id.
-        "no result id naming no call",
-        _turn([_call("fc_1", result_id="call_1")], [_result("ghost")]),
-        [("function_call", "fc_1", "call_1"), ("function_call_output", None, "ghost")],
-    ),
     (
         # A result with no result id names its call by the call's own id.
         "results whose own id is another call's call_id",
@@ -443,9 +441,24 @@ SENT_UNDER_A_DERIVED_ID: list[tuple[str, list[Message], list[tuple[Any, Any, Any
         ],
     ),
     (
+        # A result naming no call goes out under its result id, else its own id.
         "a results-only result with no result id",
         [UserMessage("q"), ToolResultMessage([_result("x")])],
         [("function_call_output", None, "x")],
+    ),
+]
+
+#: A result naming no call anywhere in the request, where it continues no response.
+ORPHANED: list[tuple[str, list[Message], dict[str, Any] | None]] = [
+    (
+        "after an assistant turn, continuing a response",
+        _turn([_call("fc_1", result_id="call_1")], [_result("fc_1", "call_1"), _result("ghost")]),
+        CONTINUES,
+    ),
+    (
+        "before any assistant turn, continuing no response",
+        [UserMessage("q"), ToolResultMessage([_result("x")])],
+        None,
     ),
 ]
 
@@ -459,7 +472,7 @@ SENT_UNDER_A_DERIVED_ID: list[tuple[str, list[Message], list[tuple[Any, Any, Any
 def test_openai_a_result_whose_call_id_can_be_derived_is_sent_under_it(
     entry: str, label: str, messages: list[Message], expected: list[tuple[Any, Any, Any]]
 ) -> None:
-    outcome = send("openai", messages, entry=entry)
+    outcome = send("openai", messages, entry=entry, provider_options=CONTINUES)
     assert outcome.body is not None, outcome.refused
     sent = [
         (i.get("type"), i.get("id"), i.get("call_id"))
@@ -480,9 +493,25 @@ def test_openai_a_result_that_names_no_single_call_is_refused(
 
 
 def test_openai_a_results_only_request_passes_a_result_id_through() -> None:
-    outcome = send("openai", [UserMessage("q"), ToolResultMessage([_result("fc_x", "call_x")])])
+    outcome = send(
+        "openai",
+        [UserMessage("q"), ToolResultMessage([_result("fc_x", "call_x")])],
+        provider_options=CONTINUES,
+    )
     (output,) = _openai_items(outcome, "function_call_output")
     assert output["call_id"] == "call_x"
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(
+    ("label", "messages", "options"), ORPHANED, ids=[label for label, _, _ in ORPHANED]
+)
+def test_openai_a_result_naming_no_call_anywhere_is_refused(
+    entry: str, label: str, messages: list[Message], options: dict[str, Any] | None
+) -> None:
+    outcome = send("openai", messages, entry=entry, provider_options=options)
+    assert outcome.refused == "unreplayable_stored_content", outcome
+    assert outcome.requests == 0
 
 
 @pytest.mark.parametrize(

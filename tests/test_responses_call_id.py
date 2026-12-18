@@ -58,8 +58,13 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[HttpRequest]]:
     yield requests
 
 
-def _input(sent: list[HttpRequest], messages: list[Message]) -> list[dict[str, Any]]:
-    Prism.text().using("openai", "gpt-test").with_messages(messages).as_text()
+def _input(
+    sent: list[HttpRequest], messages: list[Message], options: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    pending = Prism.text().using("openai", "gpt-test").with_messages(messages)
+    if options is not None:
+        pending.with_provider_options(options)
+    pending.as_text()
     assert len(sent) == 1
     body = sent[0].body
     assert body is not None
@@ -104,12 +109,14 @@ def test_a_call_with_a_result_id_keeps_it(sent: list[HttpRequest]) -> None:
     ]
 
 
-def test_a_result_naming_no_call_is_sent_under_its_own_id(sent: list[HttpRequest]) -> None:
+def test_a_result_continuing_a_response_is_sent_under_its_own_id(
+    sent: list[HttpRequest],
+) -> None:
     messages: list[Message] = [
         UserMessage("q"),
         ToolResultMessage([ToolResult("call_held", "weather", {}, "Sunny")]),
     ]
-    items = _tool_items(_input(sent, messages))
+    items = _tool_items(_input(sent, messages, {"previous_response_id": "resp_0"}))
 
     assert items == [{"type": "function_call_output", "call_id": "call_held", "output": "Sunny"}]
 

@@ -305,7 +305,7 @@ def test_appending_to_the_callers_list_after_the_request_was_built_sends_no_mark
     from prism.registry import resolve_provider
     from prism.text.request import Request
 
-    messages = _start()
+    messages = [*_start(), ToolResultMessage([ToolResult("call_1", "lookup", {}, "ok")])]
     request = Request(model="mistral-large-latest", messages=messages)
     messages.append(_marked_result())
 
@@ -314,7 +314,7 @@ def test_appending_to_the_callers_list_after_the_request_was_built_sends_no_mark
 
     body = recorder.requests[0].body
     assert body is not None and "cache_control" not in body.decode("utf-8")
-    assert len(request.messages) == 2
+    assert len(request.messages) == 3
 
 
 def test_the_messages_a_request_holds_cannot_be_appended_to() -> None:
@@ -345,7 +345,7 @@ def test_a_tool_result_added_with_add_message_is_stripped(recorder: Recorder) ->
 
 
 # The tuple is a copy, but the tool output inside it is the caller's object:
-# a mark written INTO that output after the build is the same bypass, one
+# a mark written INTO that output after the build must be stripped too, one
 # level down. The strip has to see the output as it is when it is sent.
 def _clean_result(output: dict[str, Any]) -> list[Message]:
     return [*_start(), ToolResultMessage([ToolResult("call_1", "lookup", {}, output)])]
@@ -809,10 +809,9 @@ def test_a_stream_reports_what_its_body_was_built_without(
 
 
 # ---------------------------------------------------------------------------
-# Review on b758cf8: tool output that refers to itself looped for ever, and a
-# value shared many times over was copied once per path. Refused as PHP
-# refuses it (ToolOutputMarks::MAX_DEPTH, 480; invalid_tool_output), before
-# anything is sent; a shared value is copied once per walk.
+# Tool output that refers to itself is refused as PHP refuses it
+# (ToolOutputMarks::MAX_DEPTH, 480; invalid_tool_output), before anything is
+# sent; a value shared many times over is copied once per walk.
 # ---------------------------------------------------------------------------
 
 _MISTRAL = next(each for each in ROUTES if each[0] == "mistral")
@@ -1133,9 +1132,8 @@ def test_the_line_escapes_the_set_in_the_type(name: str) -> None:
         ), hex(codepoint)
 
 
-# Review on 5779e15 / 617c0cc: an id holding a lone surrogate used to escape as
-# a raw UnicodeEncodeError from the encoder. It is no Unicode text, and a
-# decoder that replaces it reads two different such ids as one; refused with
+# An id holding a lone surrogate is no Unicode text, and a decoder that
+# replaces it reads two different such ids as one; refused with
 # prism-ts's code and message before anything is sent, on every provider.
 _HIGH = chr(0xD800)
 _LOW = chr(0xDCFF)

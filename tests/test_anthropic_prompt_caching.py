@@ -645,7 +645,7 @@ def test_the_allowlist_takes_a_date_suffix_and_nothing_else(model: str, accepted
     assert provider.accepts_system_messages_in_conversation(model) is accepted
 
 
-# -- system messages smuggled through other fields --------------------------
+# -- a system role carried in other fields ----------------------------------
 
 
 @pytest.mark.parametrize(
@@ -678,11 +678,16 @@ def test_a_non_system_message_among_the_system_prompts_is_refused() -> None:
 
 
 def test_a_system_message_with_non_text_content_is_refused() -> None:
-    smuggled = SystemMessage.from_dict(
+    system_with_blocks = SystemMessage.from_dict(
         {"type": "system", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "y"}]}
     )
-    _refused(lambda r: r.with_messages([UserMessage("q"), smuggled]), "unknown_message_type")
-    _refused(lambda r: r.with_system_prompts([smuggled]).with_prompt("Hi"), "unknown_message_type")
+    _refused(
+        lambda r: r.with_messages([UserMessage("q"), system_with_blocks]), "unknown_message_type"
+    )
+    _refused(
+        lambda r: r.with_system_prompts([system_with_blocks]).with_prompt("Hi"),
+        "unknown_message_type",
+    )
 
 
 def test_a_stored_message_cannot_name_a_system_role_through_replayed_content() -> None:

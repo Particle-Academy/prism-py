@@ -686,7 +686,7 @@ def _turn_by_turn(seed: int, examples: int) -> None:
         turns: list[dict[str, list[tuple[str, ...]]]] = []
         must_refuse = injected = ambiguous_malformed = malformed_answered = repeated_in_turn = (
             has_result_ids
-        ) = False
+        ) = unanswered = False
         for step in range(1 + int(rnd() * 3)):
             count = 1 + int(rnd() * 3)
             if rnd() < 0.3:
@@ -735,6 +735,9 @@ def _turn_by_turn(seed: int, examples: int) -> None:
                     must_refuse = True
                     if any(other[0] == call_id and other[1] for other in drawn):
                         ambiguous_malformed = True
+                # A call nothing answers is refused once every other check passed.
+                if call_id != "" and r_calls == 0:
+                    unanswered = True
             for call_id, malformed, _ in drawn:
                 if not malformed:
                     continue
@@ -851,10 +854,14 @@ def _turn_by_turn(seed: int, examples: int) -> None:
                     if out.refused != "invalid_tool_call_id":
                         fails.append(f"{at} {provider}: an empty id refused with {out.refused}")
                     continue
-                if not must_refuse or out.refused not in (
-                    "malformed_tool_call_arguments",
-                    "duplicate_tool_call_id",
-                ):
+                if must_refuse:
+                    expected_codes: tuple[str, ...] = (
+                        "malformed_tool_call_arguments",
+                        "duplicate_tool_call_id",
+                    )
+                else:
+                    expected_codes = ("unreplayable_stored_content",) if unanswered else ()
+                if out.refused not in expected_codes:
                     fails.append(
                         f"{at} {provider}: refused with {out.refused}, though nothing in it must be"
                     )
@@ -872,9 +879,9 @@ def _turn_by_turn(seed: int, examples: int) -> None:
                 stats["repeated_in_turn_sent"] += 1
             if has_result_ids:
                 stats["result_ids_sent"] += 1
-            if must_refuse:
+            if must_refuse or unanswered:
                 fails.append(
-                    f"{at} {provider}: sent although it holds a malformed call no result reaches, or an id with fewer results than calls"
+                    f"{at} {provider}: sent although it holds a malformed call no result reaches, an id with fewer results than calls, or a call no result answers"
                 )
                 continue
             sent_turns: list[dict[str, list[tuple[str, ...]]]] = []

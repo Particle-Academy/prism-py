@@ -1244,22 +1244,7 @@
     }
    ],
    "expected": {
-    "sent": [
-     {
-      "role": "user",
-      "content": [
-       {
-        "type": "input_text",
-        "text": "go"
-       }
-      ]
-     },
-     {
-      "type": "function_call_output",
-      "call_id": "call_9",
-      "output": "ok 9"
-     }
-    ]
+    "refused": "unreplayable_stored_content"
    }
   },
   {
@@ -1282,22 +1267,7 @@
     }
    ],
    "expected": {
-    "sent": [
-     {
-      "role": "user",
-      "content": [
-       {
-        "type": "input_text",
-        "text": "go"
-       }
-      ]
-     },
-     {
-      "type": "function_call_output",
-      "call_id": "fc_9",
-      "output": "ok 9"
-     }
-    ]
+    "refused": "unreplayable_stored_content"
    }
   },
   {
@@ -1432,22 +1402,7 @@
     }
    ],
    "expected": {
-    "sent": [
-     {
-      "role": "user",
-      "content": [
-       {
-        "type": "text",
-        "text": "go"
-       }
-      ]
-     },
-     {
-      "role": "tool",
-      "tool_call_id": "call_9",
-      "content": "ok 9"
-     }
-    ]
+    "refused": "unreplayable_stored_content"
    }
   },
   {
@@ -1493,32 +1448,7 @@
     }
    ],
    "expected": {
-    "sent": [
-     {
-      "role": "user",
-      "content": [
-       {
-        "type": "input_text",
-        "text": "go"
-       }
-      ]
-     },
-     {
-      "type": "function_call",
-      "id": "x",
-      "call_id": "call_0",
-      "name": "probe",
-      "arguments": "{\"q\":\"0\"}",
-      "status": "completed"
-     },
-     {
-      "id": "fc_a",
-      "call_id": "x_1",
-      "type": "function_call",
-      "name": "other",
-      "arguments": "{\"q\":\"a\"}"
-     }
-    ]
+    "refused": "unreplayable_stored_content"
    }
   },
   {
