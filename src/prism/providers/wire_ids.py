@@ -892,24 +892,17 @@ def _repeated_call_ids(messages: Sequence[Message], form: WireForm) -> tuple[set
 
 def _unheld_stored_calls(message: AssistantMessage, form: WireForm) -> list[Mapping[str, Any]]:
     """The client calls in a message's stored content that hold none of its tool
-    calls, as the walk ties them; none where the content is refused, which the
-    walk then refuses in its own order."""
-    try:
-        stored = _stored_list(message, form)
-        if stored is None:
-            return []
-        if form is WireForm.RESPONSES:
-            entries = [(p, e) for p, e in enumerate(stored) if e.get("type") == "function_call"]
-            tied = _tie(message.tool_calls, entries, "arguments", _ITEM_PASSES)
-        else:
-            entries = [
-                (p, e)
-                for p, e in enumerate(stored)
-                if e.get("type") == "tool_use" and _stored_id(e.get("id")) is not None
-            ]
-            tied = _tie(message.tool_calls, entries, "input", _BLOCK_PASSES)
-    except PrismError:
+    calls, as the walk ties them."""
+    stored = _stored_list(message, form)
+    if stored is None:
         return []
+    if form is WireForm.RESPONSES:
+        entries = [(p, e) for p, e in enumerate(stored) if e.get("type") == "function_call"]
+        tied = _tie(message.tool_calls, entries, "arguments", _ITEM_PASSES)
+    else:
+        # Every call block's id is usable: checked over the whole request first.
+        entries = [(p, e) for p, e in enumerate(stored) if e.get("type") == "tool_use"]
+        tied = _tie(message.tool_calls, entries, "input", _BLOCK_PASSES)
     held = set(tied.values())
     return [entry for position, entry in entries if position not in held]
 
