@@ -186,4 +186,5 @@ def test_a_replayed_function_call_with_no_call_id_is_refused_though_it_holds_its
 
     assert raised.value.code == "invalid_tool_call_id"
     assert sent == []
-    assert "call_id" not in item
+    # The stored item is left as stored.
+    assert item.get("call_id", "absent") == stored_call_id

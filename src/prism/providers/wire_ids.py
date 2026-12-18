@@ -433,10 +433,11 @@ def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> 
         stored = _stored_list(message, form)
         if form is WireForm.RESPONSES:
             # A function_call is sent and answered under its call id: one
-            # stored without it, holding no call to take it from, cannot be
-            # sent as stored.
-            for entry in _unheld_stored_calls(message, form):
-                _usable_id(entry.get("call_id"))
+            # stored without it cannot be sent as stored, even where it holds
+            # its call.
+            for entry in stored or ():
+                if entry.get("type") == "function_call":
+                    _usable_id(entry.get("call_id"))
             continue
         for entry in stored or ():
             kind = entry.get("type")
@@ -706,7 +707,8 @@ def _stored_items(
     for position in _held_first(tied, items):
         item = stored[position]
         item_id = item.get("id")
-        call_id = _sendable_call_id(item.get("call_id"), item_id)
+        # Usable: checked over the whole request before the walk.
+        call_id = str(item.get("call_id"))
         call = _Call(
             pairs_as=item_id if _is_id(item_id) else None,
             call_id=call_id,
