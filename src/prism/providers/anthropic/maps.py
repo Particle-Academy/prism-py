@@ -10,6 +10,13 @@ from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.anthropic.replay import replay_content_blocks
+from prism.providers.message_guards import refuse_non_system_prompts
+from prism.providers.replay_guards import (
+    is_well_formed_id,
+    refuse_ambiguous_stored_content,
+    refuse_invalid_tool_call_ids,
+    refuse_reserved_message_attributes,
+)
 from prism.tool import Tool
 from prism.value_objects import ToolCall
 from prism.value_objects.media_file import Document, Image
@@ -58,7 +65,11 @@ def map_system(system_prompts: Sequence[SystemMessage]) -> str | None:
     Several prompts join with a blank line between them. Anthropic accepts an
     array of blocks here too, but a joined string is what the reference sends
     and the bytes are the contract.
+
+    :raises PrismError: ``unknown_message_type`` for anything but a system
+        message among the prompts.
     """
+    refuse_non_system_prompts(system_prompts)
     parts = [prompt.content for prompt in system_prompts if prompt.content]
 
     return "\n\n".join(parts) if parts else None
@@ -78,11 +89,23 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
     4. Turns must alternate, so consecutive tool results travel as blocks inside
        ONE user turn rather than as several user turns.
 
-    :raises PrismError: ``unknown_message_type``
-    """
-    items: list[dict[str, Any]] = []
+    The request built is then checked as Anthropic will pair it: no two
+    ``tool_use`` blocks and no two ``tool_result`` blocks share an id, and a
+    ``tool_use`` sent with input ``{}`` in place of input that could not be
+    sent is answered by a ``tool_result`` naming its id in a later user turn.
 
-    for message in replayable_messages(messages):
+    :raises PrismError: ``unknown_message_type``, ``reserved_message_attribute``,
+        ``invalid_tool_call_id``, ``unreplayable_stored_content``,
+        ``duplicate_tool_call_id``, ``malformed_tool_call_arguments``
+    """
+    refuse_reserved_message_attributes(messages)
+    refuse_invalid_tool_call_ids(messages)
+    items: list[dict[str, Any]] = []
+    # Every tool_use sent with input {} in place of input that could not be
+    # sent, keyed by the block's identity, with the call it stands in for.
+    stand_ins: dict[int, tuple[dict[str, Any], ToolCall]] = {}
+
+    for index, message in enumerate(replayable_messages(messages)):
         if isinstance(message, SystemMessage):
             # Reaching here means a system message was passed as a MESSAGE.
             # Anthropic has no system role, and silently demoting it to a user
@@ -106,31 +129,199 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
                 }
             )
         elif isinstance(message, AssistantMessage):
-            _append_assistant(message, items)
+            source = messages[index]
+            sources = source.tool_calls if isinstance(source, AssistantMessage) else []
+            _append_assistant(message, items, sources, stand_ins)
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items)
         else:
             raise PrismError.unknown_message_type(type(message).__name__)
 
+    _refuse_duplicate_ids(items)
+    _refuse_unanswered_stand_ins(items, stand_ins)
+
     return items
 
 
-def _append_assistant(message: AssistantMessage, items: list[dict[str, Any]]) -> None:
+def _blocks_of(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    content = item.get("content")
+    return (
+        [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+    )
+
+
+def _wire(value: Any) -> str:
+    """A value as the request writes it, so equal ids compare equal whatever their type."""
+    try:
+        return canonical.encode(value)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _refuse_duplicate_ids(items: Sequence[Mapping[str, Any]]) -> None:
+    """Two tool_use blocks sharing an id, or two tool_results sharing one, anywhere.
+
+    :raises PrismError: ``duplicate_tool_call_id``; names no ids or input.
+    """
+    blocks = [block for item in items for block in _blocks_of(item)]
+    for block_type, key in (("tool_use", "id"), ("tool_result", "tool_use_id")):
+        seen: set[str] = set()
+        for block in blocks:
+            if block.get("type") != block_type:
+                continue
+            written = _wire(block.get(key))
+            if written in seen:
+                raise PrismError.duplicate_tool_call_id()
+            seen.add(written)
+
+
+def _refuse_unanswered_stand_ins(
+    items: Sequence[Mapping[str, Any]], stand_ins: Mapping[int, tuple[dict[str, Any], ToolCall]]
+) -> None:
+    """The pairing checked on the request BUILT, as Anthropic will pair it.
+
+    A tool_use sent with input ``{}`` in place of input that could not be sent
+    must be answered by a tool_result naming its id in a later USER turn, before
+    any later tool_use with that id. Otherwise the request is refused, whatever
+    the conversation said.
+
+    :raises PrismError: ``malformed_tool_call_arguments``
+    """
+    for block, source in stand_ins.values():
+        at = next(
+            (i for i, item in enumerate(items) if any(b is block for b in _blocks_of(item))), -1
+        )
+        answered = False
+        if at != -1:
+            for item in items[at + 1 :]:
+                blocks = _blocks_of(item)
+                if item.get("role") == "user" and any(
+                    other.get("type") == "tool_result"
+                    and other.get("tool_use_id") == block.get("id")
+                    for other in blocks
+                ):
+                    answered = True
+                    break
+                if any(
+                    other.get("type") == "tool_use" and other.get("id") == block.get("id")
+                    for other in blocks
+                ):
+                    break
+        if not answered:
+            # Reading the arguments raises the precise refusal.
+            source.decoded_arguments()
+            raise PrismError.malformed_tool_call_arguments(source.name)
+
+
+def _replayable_tool_use(block: dict[str, Any]) -> dict[str, Any]:
+    """A replayed stored tool_use as it can be sent.
+
+    Input that could not be sent back as written goes as ``{}``, and the block
+    is then a stand-in, sent only if the request built answers it.
+
+    :raises PrismError: ``invalid_tool_call_id`` for an id that is not a
+        non-empty, well-formed string: it could be neither sent nor paired.
+    """
+    if block.get("type") != "tool_use":
+        return block
+    if not is_well_formed_id(block.get("id")) or block.get("id") == "":
+        raise PrismError.invalid_tool_call_id()
+    stored = ToolCall("", "", ToolCall.storable_arguments(block.get("input")))
+    return {**block, "input": {}} if stored.has_malformed_arguments() else block
+
+
+def _same_input(stored: Any, arguments: dict[str, Any]) -> bool:
+    """Whether a stored input is this call's input, canonically, key order included."""
+    try:
+        return canonical.encode(stored) == canonical.encode(arguments)
+    except (TypeError, ValueError):
+        return False
+
+
+def _append_assistant(
+    message: AssistantMessage,
+    items: list[dict[str, Any]],
+    sources: Sequence[ToolCall],
+    stand_ins: dict[int, tuple[dict[str, Any], ToolCall]],
+) -> None:
+    def stand_in(block: dict[str, Any], at: int) -> None:
+        # The call as given, before an answered call's unusable arguments were
+        # replaced by none.
+        source = sources[at] if at < len(sources) else None
+        if source is not None and source.has_malformed_arguments():
+            stand_ins[id(block)] = (block, source)
+
     replay = message.additional_content.get("content_blocks")
     if isinstance(replay, list):
-        content_blocks = replay_content_blocks(replay)
-        if content_blocks:
-            items.append({"role": "assistant", "content": content_blocks})
+        stored = replay_content_blocks(replay)
+        refuse_ambiguous_stored_content(stored)
+        content: list[dict[str, Any]] = []
+        for block in stored:
+            sent = _replayable_tool_use(block)
+            if sent is not block:
+                name = block.get("name")
+                stand_ins[id(sent)] = (
+                    sent,
+                    ToolCall(
+                        "",
+                        name if isinstance(name, str) else "",
+                        ToolCall.storable_arguments(block.get("input")),
+                    ),
+                )
+            content.append(sent)
+        # The stored blocks need not hold the turn's tool calls (a response is
+        # stored without tool_use, and blocks ahead of a fallback block are not
+        # replayed). Every call not already a replayed tool_use goes after them,
+        # so the next tool_result has its tool_use. A stored tool_use holds a
+        # call only when it IS that call (id, name and canonical input), and
+        # holds one call at most; one that only shares an id holds nothing, and
+        # the duplicate check then decides.
+        unclaimed = [block for block in content if block.get("type") == "tool_use"]
+        for at, tool_call in enumerate(message.tool_calls):
+            arguments = tool_call.decoded_arguments()
+            found = next(
+                (
+                    i
+                    for i, block in enumerate(unclaimed)
+                    if block.get("id") == tool_call.id
+                    and block.get("name") == tool_call.name
+                    and _same_input(block.get("input"), arguments)
+                ),
+                -1,
+            )
+            if found != -1:
+                stand_in(unclaimed.pop(found), at)
+                continue
+            appended = {
+                "type": "tool_use",
+                "id": tool_call.id,
+                "name": tool_call.name,
+                "input": arguments,
+            }
+            stand_in(appended, at)
+            content.append(appended)
+        if content:
+            items.append({"role": "assistant", "content": content})
         return
-    content: list[dict[str, Any]] = []
+    content = []
     thinking = message.additional_content.get("thinking")
     signature = message.additional_content.get("thinking_signature")
 
     # The thinking block goes back FIRST, with its signature. Anthropic requires
     # it on a tool-use turn with thinking on, and refuses a thinking block that
     # has no signature, so without both it is left out (G-57).
-    if isinstance(message.additional_content.get("thinking_blocks"), list):
-        content.extend(message.additional_content["thinking_blocks"])
+    thinking_blocks = message.additional_content.get("thinking_blocks")
+    if isinstance(thinking_blocks, list):
+        # Replayed as stored, so only what may be there: thinking and
+        # redacted_thinking blocks. Anything else would reach the provider
+        # without any check.
+        if not all(
+            isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking")
+            for block in thinking_blocks
+        ):
+            raise PrismError.unreplayable_stored_content()
+        refuse_ambiguous_stored_content(thinking_blocks)
+        content.extend(thinking_blocks)
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 
@@ -140,20 +331,20 @@ def _append_assistant(message: AssistantMessage, items: list[dict[str, Any]]) ->
     if message.content:
         content.append({"type": "text", "text": message.content})
 
-    for tool_call in message.tool_calls:
-        content.append(
-            {
-                "type": "tool_use",
-                # The CALL id. Anthropic echoes it back on the matching
-                # tool_result and rejects a mismatch rather than ignoring it.
-                "id": tool_call.id,
-                "name": tool_call.name,
-                # An OBJECT, not a JSON string. The Responses API takes a
-                # document nested inside a document; Anthropic takes the
-                # arguments themselves.
-                "input": tool_call.decoded_arguments(),
-            }
-        )
+    for at, tool_call in enumerate(message.tool_calls):
+        block = {
+            "type": "tool_use",
+            # The CALL id. Anthropic echoes it back on the matching
+            # tool_result and rejects a mismatch rather than ignoring it.
+            "id": tool_call.id,
+            "name": tool_call.name,
+            # An OBJECT, not a JSON string. The Responses API takes a
+            # document nested inside a document; Anthropic takes the
+            # arguments themselves.
+            "input": tool_call.decoded_arguments(),
+        }
+        stand_in(block, at)
+        content.append(block)
 
     # A turn with neither text nor tool calls contributes nothing — Anthropic
     # rejects an empty content array.

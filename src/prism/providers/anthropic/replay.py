@@ -42,7 +42,9 @@ def response_content_blocks(
     ]
 
 
-def replay_content_blocks(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def replay_content_blocks(stored: Sequence[Any]) -> list[dict[str, Any]]:
+    # Only objects are blocks; anything else is left out, as prism-ts does.
+    blocks = [block for block in stored if isinstance(block, Mapping)]
     fallback = max(
         (i for i, block in enumerate(blocks) if block.get("type") == "fallback"), default=-1
     )
