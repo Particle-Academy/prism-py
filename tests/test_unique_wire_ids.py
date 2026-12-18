@@ -1274,8 +1274,17 @@ def test_a_responses_call_with_an_empty_item_id_is_sent_without_one(recorder: Re
     [
         {"type": "tool_use", "name": "probe", "input": {}},
         {"type": "tool_result", "content": "ok"},
+        {"type": "web_search_tool_result", "content": []},
+        {"type": "web_search_tool_result", "tool_use_id": None, "content": []},
+        {"type": "mcp_tool_result", "content": []},
     ],
-    ids=["tool_use", "tool_result"],
+    ids=[
+        "tool_use",
+        "tool_result",
+        "server result absent",
+        "server result null",
+        "mcp result absent",
+    ],
 )
 def test_a_stored_call_or_result_block_with_no_id_is_refused(
     recorder: Recorder, block: dict[str, Any]
@@ -1587,3 +1596,86 @@ def test_renaming_a_replayed_block_leaves_the_stored_block_unchanged() -> None:
     assert items[0] == {"type": "tool_use", "id": "x_1", "name": "a", "input": {}}
     assert list(items[0]) == ["type", "id", "name", "input"]
     assert stored == {"type": "tool_use", "id": "x", "name": "a", "input": {}}
+
+
+@pytest.mark.parametrize("stored_input", ["{bad", {"q": 1}], ids=["malformed", "readable"])
+def test_a_stored_block_never_holds_a_call_whose_arguments_cannot_be_read(
+    recorder: Recorder, stored_input: Any
+) -> None:
+    """Unreadable arguments are no arguments: the stored block holds no call, so
+    the call is appended, and an appended call with unusable arguments is refused."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("c", "g", "{bad")],
+            {
+                "content_blocks": [
+                    {"type": "tool_use", "id": "c", "name": "f", "input": stored_input}
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("c", "g", {}, "ok")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
+
+
+def test_a_malformed_stored_block_never_holds_a_call_by_two_unreadable_arguments(
+    recorder: Recorder,
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall("call_b", "g", "{bad"),
+                ToolCall("call_a", "f", {}),
+                ToolCall("call_b", "g", {"q": "0.2.0"}),
+            ],
+            {
+                "content_blocks": [
+                    {"type": "tool_use", "id": "call_b", "name": "f", "input": "{bad"}
+                ]
+            },
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("call_b", "g", {}, "g one"),
+                ToolResult("call_a", "f", {}, "a"),
+                ToolResult("call_b", "g", {"q": "0.2.0"}, "g two"),
+            ]
+        ),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["anthropic"], messages)
+    assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
+
+
+@pytest.mark.parametrize("stored_arguments", ["{bad", '{"q":1}'], ids=["malformed", "readable"])
+def test_a_stored_item_never_holds_a_call_whose_arguments_cannot_be_read(
+    recorder: Recorder, stored_arguments: str
+) -> None:
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("fc", "g", "{bad", result_id="c")],
+            {
+                "output_items": [
+                    {
+                        "type": "function_call",
+                        "id": "fc",
+                        "call_id": "c",
+                        "name": "f",
+                        "arguments": stored_arguments,
+                    }
+                ]
+            },
+        ),
+        ToolResultMessage([ToolResult("fc", "g", {}, "ok", tool_call_result_id="c")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
