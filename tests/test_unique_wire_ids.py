@@ -2281,3 +2281,82 @@ def test_two_host_built_calls_sharing_a_call_id_with_one_result_are_refused(
     ]
     refused = _refused(recorder, ROUTE["openai-responses"], messages)
     assert refused.code == "duplicate_tool_call_id"
+
+
+def _held_and_decoy(decoy_id: str, decoy_call_id: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "function_call", "id": "fc", "call_id": "c", "name": "g", "arguments": '{"q":1}'},
+        {
+            "type": "function_call",
+            "id": decoy_id,
+            "call_id": decoy_call_id,
+            "name": "g",
+            "arguments": '{"d":1}',
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("decoy_id", "decoy_call_id", "second"),
+    [("fc", "c2", "c2"), ("c", "zz", "zz"), ("fz", "c", "c")],
+    ids=[
+        "shares the item id, own call id",
+        "item id is the call's call id",
+        "own item id, shares the call id",
+    ],
+)
+def test_a_stored_item_holding_no_call_sharing_any_id_of_a_call_takes_no_result(
+    recorder: Recorder, decoy_id: str, decoy_call_id: str, second: str
+) -> None:
+    """Sharing the call's item id or call id, or having the call's call id as
+    its item id, is sharing an id: the item takes no result, so a second result
+    is refused."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [ToolCall("fc", "g", {"q": 1}, result_id="c")],
+            {"output_items": _held_and_decoy(decoy_id, decoy_call_id)},
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("", "g", {}, "first", tool_call_result_id="c"),
+                ToolResult("", "g", {}, "second", tool_call_result_id=second),
+            ]
+        ),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-chat", "mistral", "openai-responses"])
+def test_an_empty_id_anywhere_is_refused_before_any_step_is_paired(
+    recorder: Recorder, route_name: str
+) -> None:
+    """The id check runs over the whole request first: a later step's empty id
+    is refused as invalid even when an earlier step's pairing is ambiguous."""
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall("call_0", "g", {"q": "0.0.0"}),
+                ToolCall("call_0", "f", {"q": "0.0.1"}),
+                ToolCall("call_0", "g", {"q": "0.0.2"}),
+            ],
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("call_0", "g", {"q": "0.0.2"}, "res 0.0.2"),
+                ToolResult("call_0", "f", {"q": "0.0.1"}, "res 0.0.1"),
+                ToolResult("call_0", "g", {"q": "0.0.0"}, "res 0.0.0"),
+            ]
+        ),
+        UserMessage("q0"),
+        AssistantMessage("", [ToolCall("", "f", {"q": "0.1.0"})]),
+        ToolResultMessage([ToolResult("", "f", {"q": "0.1.0"}, "res 0.1.0")]),
+        UserMessage("q1"),
+    ]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code == "invalid_tool_call_id"
