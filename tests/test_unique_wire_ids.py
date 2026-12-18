@@ -1679,3 +1679,210 @@ def test_a_stored_item_never_holds_a_call_whose_arguments_cannot_be_read(
     ]
     refused = _refused(recorder, ROUTE["openai-responses"], messages)
     assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+def test_a_stored_record_of_a_malformed_call_holds_it_and_is_sent_empty_once_answered(
+    recorder: Recorder, route_name: str
+) -> None:
+    """The provider's own record of a call whose arguments could not be read
+    (same id, same tool name, same raw text) holds it: one call is sent, with
+    {}, and its result pairs with it."""
+    stored: dict[str, Any]
+    if route_name == "anthropic":
+        call = ToolCall("c", "g", "{bad")
+        result = ToolResult("c", "g", {}, "failed")
+        stored = {"content_blocks": [{"type": "tool_use", "id": "c", "name": "g", "input": "{bad"}]}
+    else:
+        call = ToolCall("fc", "g", "{bad", result_id="c")
+        result = ToolResult("fc", "g", {}, "failed", tool_call_result_id="c")
+        stored = {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "fc",
+                    "call_id": "c",
+                    "name": "g",
+                    "arguments": "{bad",
+                }
+            ]
+        }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [call], stored),
+        ToolResultMessage([result]),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE[route_name], messages)
+    if route_name == "anthropic":
+        uses = [
+            block
+            for turn in body["messages"]
+            if isinstance(turn["content"], list)
+            for block in turn["content"]
+            if block.get("type") == "tool_use"
+        ]
+        assert [(u["id"], u["name"], u["input"]) for u in uses] == [("c", "g", {})]
+    else:
+        calls = [item for item in body["input"] if item.get("type") == "function_call"]
+        assert [(c["call_id"], c["name"], c["arguments"]) for c in calls] == [("c", "g", "{}")]
+    assert _sent(body, route_name)[-1][1] == "c"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize(
+    ("stored_name", "stored_text"),
+    [("g", "{worse"), ("f", "{bad"), ("g", "{}")],
+    ids=["other raw text", "other name", "placeholder"],
+)
+def test_a_stored_entry_holds_a_malformed_call_only_as_its_exact_record(
+    recorder: Recorder, route_name: str, stored_name: str, stored_text: str
+) -> None:
+    """Another raw text, another name or a {} placeholder holds no malformed
+    call: the call is appended, and refused for its unusable arguments."""
+    stored: dict[str, Any]
+    if route_name == "anthropic":
+        call = ToolCall("c", "g", "{bad")
+        result = ToolResult("c", "g", {}, "failed")
+        stored_input: Any = {} if stored_text == "{}" else stored_text
+        stored = {
+            "content_blocks": [
+                {"type": "tool_use", "id": "c", "name": stored_name, "input": stored_input}
+            ]
+        }
+    else:
+        call = ToolCall("fc", "g", "{bad", result_id="c")
+        result = ToolResult("fc", "g", {}, "failed", tool_call_result_id="c")
+        stored = {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "fc",
+                    "call_id": "c",
+                    "name": stored_name,
+                    "arguments": stored_text,
+                }
+            ]
+        }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [call], stored),
+        ToolResultMessage([result]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE[route_name], messages)
+    assert refused.code in ("malformed_tool_call_arguments", "duplicate_tool_call_id")
+
+
+def _function_calls(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [item for item in body["input"] if item.get("type") == "function_call"]
+
+
+def _outputs(body: dict[str, Any]) -> dict[str, Any]:
+    return {
+        item["output"]: item["call_id"]
+        for item in body["input"]
+        if item.get("type") == "function_call_output"
+    }
+
+
+def test_a_result_with_an_empty_id_answers_no_malformed_call(recorder: Recorder) -> None:
+    """An empty id is no id: a result naming "" answers no call whose own id is
+    "", so a malformed call it seems to answer is still refused."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("", "f", "{bad", result_id="call_a")]),
+        ToolResultMessage([ToolResult("", "f", {}, "failed", tool_call_result_id="b")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "malformed_tool_call_arguments"
+
+
+def test_a_stored_record_with_an_empty_item_id_is_sent_without_one(recorder: Recorder) -> None:
+    item = {"type": "function_call", "id": "", "call_id": "c", "name": "g", "arguments": "{bad"}
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("", "g", "{bad", result_id="c")], {"output_items": [item]}),
+        ToolResultMessage([ToolResult("", "g", {}, "failed", tool_call_result_id="c")]),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+    assert _function_calls(body) == [
+        {"type": "function_call", "call_id": "c", "name": "g", "arguments": "{}"}
+    ]
+    assert item["id"] == ""
+
+
+def test_a_later_call_is_answered_before_an_earlier_stored_item_holding_none(
+    recorder: Recorder,
+) -> None:
+    """Calls with no output between them are one Responses run; a result naming
+    an id answers the run's tool call with it, not a stored item that holds no
+    call and only shares its id."""
+    decoy = {
+        "type": "function_call",
+        "id": "c",
+        "call_id": "call_a",
+        "name": "f",
+        "arguments": '{"d":1}',
+    }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall("fc_b", "f", {"q": 1})], {"output_items": [decoy]}),
+        AssistantMessage("", [ToolCall("c", "f", {"q": 2})]),
+        ToolResultMessage(
+            [ToolResult("fc_b", "f", {}, "first"), ToolResult("c", "f", {"q": 2}, "second")]
+        ),
+        UserMessage("again"),
+    ]
+    body = _send(recorder, ROUTE["openai-responses"], messages)
+    by_args = {item["arguments"]: item["call_id"] for item in _function_calls(body)}
+    assert _outputs(body)["second"] == by_args['{"q":2}']
+    assert _outputs(body)["second"] != "call_a"
+
+
+def test_a_result_naming_another_call_of_a_shared_call_id_is_refused(recorder: Recorder) -> None:
+    """Two calls share a call id; the result found first by it names the other
+    call by its own id, which is a contradiction, not an answer."""
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "",
+            [
+                ToolCall("a", "g", {"q": 1}, result_id="b"),
+                ToolCall("x", "g", {"q": 2}, result_id="b"),
+            ],
+        ),
+        ToolResultMessage(
+            [
+                ToolResult("x", "g", {}, "for x", tool_call_result_id="b"),
+                ToolResult("a", "g", {}, "for a", tool_call_result_id="b"),
+            ]
+        ),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "duplicate_tool_call_id"
+
+
+def test_a_stored_item_holding_no_call_does_not_own_its_item_id(recorder: Recorder) -> None:
+    """A result naming a call by its id must carry that call's call id: a stored
+    item that only shares the id, holding no call, gives it no other."""
+    decoy = {
+        "type": "function_call",
+        "id": "b",
+        "call_id": "a",
+        "name": "f",
+        "arguments": '{"d":1}',
+    }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(
+            "", [ToolCall("b", "f", {"q": 1}, result_id="c")], {"output_items": [decoy]}
+        ),
+        ToolResultMessage([ToolResult("b", "f", {"q": 1}, "ok", tool_call_result_id="a")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "unresolved_tool_result"
