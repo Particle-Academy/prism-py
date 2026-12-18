@@ -2189,3 +2189,24 @@ def test_responses_calls_with_no_item_id_and_a_call_id_repeated_across_steps_are
     assert [item["call_id"] for item in calls] == ["c", "c_1"]
     assert all("id" not in item for item in calls), calls
     assert _outputs(body) == {"r0": "c", "r1": "c_1"}
+
+
+def test_a_stored_item_holding_no_call_lends_no_call_id_across_a_run(recorder: Recorder) -> None:
+    """A Responses run spans messages: an earlier message's item holding no call
+    still gives a result naming a later call's id no other call id to use."""
+    decoy = {
+        "type": "function_call",
+        "id": "b",
+        "call_id": "a",
+        "name": "f",
+        "arguments": '{"d":1}',
+    }
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [], {"output_items": [decoy]}),
+        AssistantMessage("", [ToolCall("b", "f", {"q": 1}, result_id="c")]),
+        ToolResultMessage([ToolResult("b", "f", {"q": 1}, "ok", tool_call_result_id="a")]),
+        UserMessage("again"),
+    ]
+    refused = _refused(recorder, ROUTE["openai-responses"], messages)
+    assert refused.code == "unresolved_tool_result"
