@@ -157,17 +157,21 @@ def test_no_id_to_send_is_refused_and_nothing_is_sent(
     assert "Sunny" not in str(raised.value)
 
 
-@pytest.mark.parametrize("stored_call_id", [None, ""], ids=["null", "empty"])
-def test_a_replayed_function_call_with_no_call_id_is_sent_under_its_id(
+@pytest.mark.parametrize("stored_call_id", ["absent", None, ""], ids=["no key", "null", "empty"])
+def test_a_replayed_function_call_with_no_call_id_is_refused_though_it_holds_its_call(
     sent: list[HttpRequest], stored_call_id: Any
 ) -> None:
-    item = {
+    # A function_call is sent and answered under its call id: stored without
+    # one it is refused, even where it holds its call, and nothing is sent, so
+    # a call id of null never reaches the wire.
+    item: dict[str, Any] = {
         "type": "function_call",
         "id": "fc_9",
-        "call_id": stored_call_id,
         "name": "weather",
         "arguments": '{"city":"Paris"}',
     }
+    if stored_call_id != "absent":
+        item["call_id"] = stored_call_id
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage(
@@ -177,36 +181,9 @@ def test_a_replayed_function_call_with_no_call_id_is_sent_under_its_id(
         ),
         ToolResultMessage([ToolResult("fc_9", "weather", {}, "Sunny")]),
     ]
-    items = _tool_items(_input(sent, messages))
+    with pytest.raises(PrismError) as raised:
+        Prism.text().using("openai", "gpt-test").with_messages(messages).as_text()
 
-    assert [(item["type"], item["call_id"]) for item in items] == [
-        ("function_call", "fc_9"),
-        ("function_call_output", "fc_9"),
-    ]
-    assert item["call_id"] == stored_call_id
-
-
-def test_a_replayed_function_call_with_no_call_id_key_is_sent_with_one(
-    sent: list[HttpRequest],
-) -> None:
-    item = {"type": "function_call", "id": "fc_9", "name": "weather", "arguments": "{}"}
-    messages: list[Message] = [
-        UserMessage("q"),
-        AssistantMessage(
-            "",
-            tool_calls=[ToolCall("fc_9", "weather", {})],
-            additional_content={"output_items": [item]},
-        ),
-        ToolResultMessage([ToolResult("fc_9", "weather", {}, "Sunny")]),
-    ]
-    items = _tool_items(_input(sent, messages))
-
-    assert items[0] == {
-        "type": "function_call",
-        "id": "fc_9",
-        "name": "weather",
-        "arguments": "{}",
-        "call_id": "fc_9",
-    }
-    assert items[1]["call_id"] == "fc_9"
+    assert raised.value.code == "invalid_tool_call_id"
+    assert sent == []
     assert "call_id" not in item
