@@ -2713,3 +2713,33 @@ def test_a_responses_decoy_sharing_only_an_answered_calls_item_id_is_refused(
     ]
     refused = _refused(recorder, ROUTE["openai-responses"], messages)
     assert refused.code == "unreplayable_stored_content"
+
+
+@pytest.mark.parametrize("route_name", ["anthropic", "openai-responses"])
+@pytest.mark.parametrize("args", ["]", '{"q":"b"}', ["q"]], ids=["unreadable", "text", "list"])
+def test_result_arguments_that_are_no_mapping_make_no_claim_where_the_id_repeats(
+    recorder: Recorder, route_name: str, args: Any
+) -> None:
+    """A result's arguments claim a call only as a mapping: a stored call whose
+    arguments cannot be read, answered by a result carrying the same text, is
+    sent although its id repeats in a later step."""
+    responses = route_name == "openai-responses"
+    rid = "call_1" if responses else None
+    first = "fc_1" if responses else "c1"
+    later = "fc_2" if responses else "c1"
+    if responses:
+        item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "p"}
+        stored: dict[str, Any] = {
+            "output_items": [{**item, "arguments": "]", "status": "completed"}]
+        }
+    else:
+        stored = {"content_blocks": [{"type": "tool_use", "id": "c1", "name": "p", "input": "]"}]}
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage("", [ToolCall(first, "p", "]", result_id=rid)], stored),
+        ToolResultMessage([ToolResult(first, "p", args, "not run", tool_call_result_id=rid)]),
+        AssistantMessage("", [ToolCall(later, "p", {"q": "b"}, result_id=rid)]),
+        ToolResultMessage([ToolResult(later, "p", {"q": "b"}, "ok", tool_call_result_id=rid)]),
+        UserMessage("again"),
+    ]
+    _send(recorder, ROUTE[route_name], messages)
