@@ -369,7 +369,7 @@ def unique_wire_ids(messages: Sequence[Message], form: WireForm) -> WireView:
         of its message holds and no result answers. Names no ids.
     """
     used = _Used(_CANDIDATES[form])
-    used.repeated = _repeated_call_ids(messages)
+    used.repeated = _repeated_call_ids(messages, form)
     view = WireView(messages=list(messages))
     latest: _Answering | None = None
     carried: list[list[_Call]] = []
@@ -823,20 +823,52 @@ def _stored_blocks(
     return calls
 
 
-def _repeated_call_ids(messages: Sequence[Message]) -> set[str]:
-    """The ids, and separately the call ids, more than one tool call of the
-    whole request has: a result naming one is compared with the call it pairs
-    with, wherever the other call is."""
+def _repeated_call_ids(messages: Sequence[Message], form: WireForm) -> set[str]:
+    """The ids, and separately the call ids, more than one call of the whole
+    request has: a result naming one is compared with the call it pairs with,
+    wherever the other call is. A stored entry holding none of its message's
+    tool calls counts as a call: by its id, and on Responses its call id."""
     ids: dict[str, int] = {}
     call_ids: dict[str, int] = {}
+
+    def count(counts: dict[str, int], value: Any) -> None:
+        if _is_id(value):
+            counts[value] = counts.get(value, 0) + 1
+
     for message in messages:
         if isinstance(message, AssistantMessage):
             for call in message.tool_calls:
-                if _is_id(call.id):
-                    ids[call.id] = ids.get(call.id, 0) + 1
-                if _is_id(call.result_id):
-                    call_ids[call.result_id] = call_ids.get(call.result_id, 0) + 1
+                count(ids, call.id)
+                count(call_ids, call.result_id)
+            for entry in _unheld_stored_calls(message, form):
+                count(ids, entry.get("id"))
+                if form is WireForm.RESPONSES:
+                    count(call_ids, entry.get("call_id"))
     return {value for counts in (ids, call_ids) for value, n in counts.items() if n > 1}
+
+
+def _unheld_stored_calls(message: AssistantMessage, form: WireForm) -> list[Mapping[str, Any]]:
+    """The client calls in a message's stored content that hold none of its tool
+    calls, as the walk ties them; none where the content is refused, which the
+    walk then refuses in its own order."""
+    try:
+        stored = _stored_list(message, form)
+        if stored is None:
+            return []
+        if form is WireForm.RESPONSES:
+            entries = [(p, e) for p, e in enumerate(stored) if e.get("type") == "function_call"]
+            tied = _tie(message.tool_calls, entries, "arguments", _ITEM_PASSES)
+        else:
+            entries = [
+                (p, e)
+                for p, e in enumerate(stored)
+                if e.get("type") == "tool_use" and _stored_id(e.get("id")) is not None
+            ]
+            tied = _tie(message.tool_calls, entries, "input", _BLOCK_PASSES)
+    except PrismError:
+        return []
+    held = set(tied.values())
+    return [entry for position, entry in entries if position not in held]
 
 
 def _results(
