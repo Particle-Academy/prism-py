@@ -76,7 +76,8 @@ def map_messages(
     stand_ins: list[tuple[Any, Any]] = []
     # Every call and result under an id of its own (see prism.providers.wire_ids).
     view = unique_wire_ids(
-        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.RESPONSES
+        results_in_call_order(refuse_invalid_tool_call_ids(messages, result_ids=True)),
+        WireForm.RESPONSES,
     )
     conversation = replayable_messages(view.messages)
     stored_ids = [None] * len(system_prompts) + [

@@ -115,10 +115,16 @@ def _not_unicode(value: Any) -> bool:
     return isinstance(value, str) and any(0xD800 <= ord(char) <= 0xDFFF for char in value)
 
 
-def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
+def refuse_invalid_tool_call_ids(
+    messages: Iterable[Message], *, result_ids: bool = False
+) -> list[Message]:
     """The messages, once no tool call or tool result id in them is unusable.
 
-    Checked before anything is mapped; the error names no ids. A user
+    Checked over the whole request before anything is mapped or paired, so an
+    empty id anywhere is refused as invalid before any step's pairing is
+    judged; the error names no ids. An empty id is no id: on a wire that pairs
+    by result id (``result_ids``, OpenAI Responses: the call_id) a call or
+    result with an empty id is named by its result id when it has one. A user
     message's reserved attributes are refused before any id is read.
 
     :raises PrismError: ``reserved_message_attribute``, ``invalid_tool_call_id``
@@ -144,7 +150,26 @@ def refuse_invalid_tool_call_ids(messages: Iterable[Message]) -> list[Message]:
                 ids.extend((result.tool_call_id, result.tool_call_result_id))
         if any(_not_unicode(each) for each in ids) or not _typed_ids(message):
             raise PrismError.invalid_tool_call_id()
+        if not _named(message, result_ids):
+            raise PrismError.invalid_tool_call_id()
     return [_exact_ids(message) for message in checked]
+
+
+def _named(message: Message, result_ids: bool) -> bool:
+    """Whether every call and result of the message is named by an id: its own
+    when not empty, else, where results pair by result id, its result id."""
+
+    def named(own: Any, result_id: Any) -> bool:
+        return own != "" or (result_ids and result_id is not None)
+
+    if isinstance(message, AssistantMessage):
+        return all(named(call.id, call.result_id) for call in message.tool_calls)
+    if isinstance(message, ToolResultMessage):
+        return all(
+            named(result.tool_call_id, result.tool_call_result_id)
+            for result in message.tool_results
+        )
+    return True
 
 
 def _typed_ids(message: Message) -> bool:

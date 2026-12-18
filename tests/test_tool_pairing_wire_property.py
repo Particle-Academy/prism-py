@@ -54,6 +54,17 @@ CI_SEEDS = (99, 2026, 12345, 7)
 _T = TypeVar("_T")
 
 
+def _every_injection_is_refused(providers: Sequence[str]) -> None:
+    """Each reserved-attribute injection, sent on its own, is refused before sending."""
+    for provider in providers:
+        for injection in INJECTIONS:
+            out = send(provider, [UserMessage("q", [], dict(injection)), UserMessage("end")])
+            assert (out.refused, out.requests) == ("reserved_message_attribute", 0), (
+                provider,
+                injection,
+            )
+
+
 def _setting(name: str, fallback: int) -> int:
     raw = os.environ.get(name, "")
     if raw == "":
@@ -579,7 +590,9 @@ def _pair_every_result(seed: int, examples: int) -> None:
         assert stats["clean_sent"] > examples / 4, stats
         assert stats["stored_malformed_sent"] > 0, stats
         assert stats["stored_malformed_refused"] > 0, stats
-        assert stats["injected_refused"] > 0, stats
+    # Drawn injections are rare enough that a seed may draw none: every one is
+    # also sent on its own, so the refusal is covered whatever the seed.
+    _every_injection_is_refused(("openai", "anthropic"))
 
 
 @pytest.mark.parametrize(
@@ -874,4 +887,4 @@ def _turn_by_turn(seed: int, examples: int) -> None:
         assert stats["repeated_in_turn_sent"] > 0, stats
         assert stats["ambiguous_malformed_refused"] > 0, stats
         assert stats["result_ids_sent"] > examples / 4, stats
-        assert stats["injected_refused"] > 0, stats
+    _every_injection_is_refused(("mistral", "chat_completions"))
