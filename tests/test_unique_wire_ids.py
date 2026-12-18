@@ -2337,12 +2337,33 @@ def test_a_stored_item_holding_no_call_sharing_any_id_of_a_call_takes_no_result(
     assert refused.code == "duplicate_tool_call_id"
 
 
-@pytest.mark.parametrize("route_name", ["anthropic", "openai-chat", "mistral", "openai-responses"])
+_ANY_ROUTE = ["anthropic", "openai-chat", "mistral", "openai-responses"]
+
+#: A later step's ids, each with an empty one somewhere: (call id, call result
+#: id, result id, result's result id), and the routes that refuse it.
+_LATER_EMPTY: list[tuple[str, tuple[str, str | None, str, str | None], list[str]]] = [
+    ("both empty", ("", None, "", None), _ANY_ROUTE),
+    ("call empty", ("", None, "x", None), _ANY_ROUTE),
+    ("result empty", ("x", None, "", None), _ANY_ROUTE),
+    # Named by a result id: usable only where results pair by it (Responses).
+    ("both empty with a result id", ("", "c", "", "c"), ["anthropic", "openai-chat", "mistral"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("route_name", "later"),
+    [(route_name, later) for _label, later, routes in _LATER_EMPTY for route_name in routes],
+    ids=[
+        f"{label}-{route_name}" for label, _later, routes in _LATER_EMPTY for route_name in routes
+    ],
+)
 def test_an_empty_id_anywhere_is_refused_before_any_step_is_paired(
-    recorder: Recorder, route_name: str
+    recorder: Recorder, route_name: str, later: tuple[str, str | None, str, str | None]
 ) -> None:
-    """The id check runs over the whole request first: a later step's empty id
-    is refused as invalid even when an earlier step's pairing is ambiguous."""
+    """The id check runs over the whole request first: a later step's empty id,
+    on a call or on a result, is refused as invalid even when an earlier
+    step's pairing is ambiguous."""
+    call_id, call_result_id, result_id, result_result_id = later
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage(
@@ -2361,8 +2382,18 @@ def test_an_empty_id_anywhere_is_refused_before_any_step_is_paired(
             ]
         ),
         UserMessage("q0"),
-        AssistantMessage("", [ToolCall("", "f", {"q": "0.1.0"})]),
-        ToolResultMessage([ToolResult("", "f", {"q": "0.1.0"}, "res 0.1.0")]),
+        AssistantMessage("", [ToolCall(call_id, "f", {"q": "0.1.0"}, result_id=call_result_id)]),
+        ToolResultMessage(
+            [
+                ToolResult(
+                    result_id,
+                    "f",
+                    {"q": "0.1.0"},
+                    "res 0.1.0",
+                    tool_call_result_id=result_result_id,
+                )
+            ]
+        ),
         UserMessage("q1"),
     ]
     refused = _refused(recorder, ROUTE[route_name], messages)
