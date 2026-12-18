@@ -3270,3 +3270,140 @@ def test_a_stored_block_holds_the_call_with_its_name_among_calls_sharing_its_id(
     }
     assert results["one"] == uses["first_tool"]
     assert results["two"] == uses["second_tool"]
+
+
+# ---------------------------------------------------------------------------
+# one refusal order over the whole request: a later step's refusal is never
+# lost to an earlier step's, nor an earlier step's to a later one's
+# ---------------------------------------------------------------------------
+
+
+def _stored_blocks_of(*blocks: Any) -> dict[str, Any]:
+    return {"content_blocks": list(blocks)}
+
+
+def _stored_items_of(*items: dict[str, Any]) -> dict[str, Any]:
+    return {"output_items": list(items)}
+
+
+def _stored_fc(item_id: str, call_id: str, arguments: str) -> dict[str, Any]:
+    return {
+        "type": "function_call",
+        "id": item_id,
+        "call_id": call_id,
+        "name": "p",
+        "arguments": arguments,
+    }
+
+
+def _stored_use(block_id: str, arguments: Any) -> dict[str, Any]:
+    return {"type": "tool_use", "id": block_id, "name": "p", "input": arguments}
+
+
+#: (route, messages, the refusal) for steps each refused on its own.
+REFUSAL_ACROSS_STEPS = [
+    pytest.param(
+        "anthropic",
+        [
+            UserMessage("hi"),
+            AssistantMessage(
+                "", [ToolCall("c1", "p", "{bad")], _stored_blocks_of(_stored_use("c1", "{bad"))
+            ),
+            UserMessage("q"),
+            AssistantMessage("", [], _stored_blocks_of(_stored_use("x", {"q": 1}))),
+            UserMessage("z"),
+        ],
+        "malformed_tool_call_arguments",
+        id="unanswered-unusable-record-then-unanswered-stored-call",
+    ),
+    pytest.param(
+        "anthropic",
+        [
+            UserMessage("hi"),
+            AssistantMessage("", [], _stored_blocks_of(_stored_use("x", {"q": 1}))),
+            UserMessage("q"),
+            AssistantMessage(
+                "", [ToolCall("c1", "p", "{bad")], _stored_blocks_of(_stored_use("c1", "{bad"))
+            ),
+            UserMessage("z"),
+        ],
+        "malformed_tool_call_arguments",
+        id="unanswered-stored-call-then-unanswered-unusable-record",
+    ),
+    pytest.param(
+        "openai-responses",
+        [
+            UserMessage("hi"),
+            AssistantMessage(
+                "",
+                [ToolCall("fc_1", "p", "{bad", "k1")],
+                _stored_items_of(_stored_fc("fc_1", "k1", "{bad")),
+            ),
+            UserMessage("q"),
+            AssistantMessage("", [], _stored_items_of(_stored_fc("fc_x", "kx", '{"q":1}'))),
+            UserMessage("z"),
+        ],
+        "malformed_tool_call_arguments",
+        id="responses-unanswered-unusable-record-then-unanswered-stored-call",
+    ),
+    pytest.param(
+        "anthropic",
+        [
+            UserMessage("hi"),
+            AssistantMessage(
+                "",
+                [ToolCall("a", "p", {"q": 1})],
+                _stored_blocks_of(_stored_use("a", {"q": 1}), _stored_use("x", {"q": 9})),
+            ),
+            ToolResultMessage([ToolResult("a", "p", {}, "r1")]),
+            AssistantMessage("", [ToolCall("c2", "p", {"q": 2}), ToolCall("c2", "p", {"q": 3})]),
+            ToolResultMessage([ToolResult("c2", "p", {}, "r2")]),
+            UserMessage("z"),
+        ],
+        "duplicate_tool_call_id",
+        id="unanswered-stored-call-then-fewer-results-than-calls",
+    ),
+    pytest.param(
+        "openai-responses",
+        [
+            UserMessage("hi"),
+            AssistantMessage(
+                "",
+                [ToolCall("fc_a", "p", {"q": 1}, "ka")],
+                _stored_items_of(
+                    _stored_fc("fc_a", "ka", '{"q":1}'), _stored_fc("fc_x", "kx", '{"q":9}')
+                ),
+            ),
+            ToolResultMessage([ToolResult("fc_a", "p", {}, "r1", "ka")]),
+            AssistantMessage(
+                "",
+                [ToolCall("fc_b", "p", {"q": 2}, "k2"), ToolCall("fc_c", "p", {"q": 3}, "k2")],
+            ),
+            ToolResultMessage([ToolResult("fc_b", "p", {}, "r2", "k2")]),
+            UserMessage("z"),
+        ],
+        "duplicate_tool_call_id",
+        id="responses-unanswered-stored-call-then-fewer-results-than-call-ids",
+    ),
+    pytest.param(
+        "anthropic",
+        [
+            UserMessage("hi"),
+            AssistantMessage("", [], _stored_blocks_of(5)),
+            UserMessage("q"),
+            AssistantMessage("", [], _stored_blocks_of(_stored_use("", {}))),
+            UserMessage("z"),
+        ],
+        "invalid_tool_call_id",
+        id="unreadable-stored-content-then-a-stored-call-with-no-id",
+    ),
+]
+
+
+@pytest.mark.parametrize(("route_name", "messages", "code"), REFUSAL_ACROSS_STEPS)
+def test_a_stored_call_nothing_holds_or_answers_is_refused_after_every_other_check(
+    recorder: Recorder, route_name: str, messages: list[Message], code: str
+) -> None:
+    """Unusable ids first, then unreadable stored content, then pairing, then the
+    check of the built body; a stored call nothing holds or answers is the last."""
+    assert _refused(recorder, ROUTE[route_name], messages).code == code
