@@ -149,8 +149,10 @@ class _Used:
         self._next: dict[str, int] = {}
         #: The wire id each original call id was last sent under.
         self.latest: dict[str, str] = {}
-        #: The ids (and call ids) more than one tool call of the request has.
-        self.repeated: set[str] = set()
+        #: The ids more than one call of the request has, and apart from them
+        #: the Responses call ids more than one has.
+        self.repeated_ids: set[str] = set()
+        self.repeated_call_ids: set[str] = set()
 
     def __contains__(self, value: object) -> bool:
         return value in self._ids
@@ -381,7 +383,7 @@ def unique_wire_ids(
             if isinstance(message, AssistantMessage):
                 refuse_unreadable(message)
     used = _Used(_CANDIDATES[form])
-    used.repeated = _repeated_call_ids(messages, form)
+    used.repeated_ids, used.repeated_call_ids = _repeated_call_ids(messages, form)
     view = WireView(messages=list(messages))
     latest: _Answering | None = None
     carried: list[list[_Call]] = []
@@ -429,12 +431,16 @@ def _refuse_unusable_stored_ids(messages: Sequence[Message], form: WireForm) -> 
         if not isinstance(message, AssistantMessage):
             continue
         stored = _stored_list(message, form)
+        if form is WireForm.RESPONSES:
+            # A function_call is sent and answered under its call id: one
+            # stored without it, holding no call to take it from, cannot be
+            # sent as stored.
+            for entry in _unheld_stored_calls(message, form):
+                _usable_id(entry.get("call_id"))
+            continue
         for entry in stored or ():
             kind = entry.get("type")
-            if form is WireForm.RESPONSES:
-                if kind == "function_call":
-                    _sendable_call_id(entry.get("call_id"), entry.get("id"))
-            elif _is_call_block(kind):
+            if _is_call_block(kind):
                 _usable_id(entry.get("id"))
             elif _is_result_block(kind):
                 _usable_id(entry.get("tool_use_id"))
@@ -850,11 +856,15 @@ def _stored_blocks(
     return calls
 
 
-def _repeated_call_ids(messages: Sequence[Message], form: WireForm) -> set[str]:
-    """The ids, and separately the call ids, more than one call of the whole
-    request has: a result naming one is compared with the call it pairs with,
-    wherever the other call is. A stored entry holding none of its message's
-    tool calls counts as a call: by its id, and on Responses its call id."""
+def _repeated_call_ids(messages: Sequence[Message], form: WireForm) -> tuple[set[str], set[str]]:
+    """The ids, and apart from them the Responses call ids, more than one call
+    of the whole request has: a result naming one is compared with the call it
+    pairs with, wherever the other call is.
+
+    A Responses call with no call id is sent under its own id as its call id,
+    so counts under it. A stored entry holding none of its message's tool
+    calls counts as a call: by its id, and on Responses its call id.
+    """
     ids: dict[str, int] = {}
     call_ids: dict[str, int] = {}
 
@@ -862,16 +872,22 @@ def _repeated_call_ids(messages: Sequence[Message], form: WireForm) -> set[str]:
         if _is_id(value):
             counts[value] = counts.get(value, 0) + 1
 
+    responses = form is WireForm.RESPONSES
     for message in messages:
         if isinstance(message, AssistantMessage):
             for call in message.tool_calls:
                 count(ids, call.id)
-                count(call_ids, call.result_id)
+                if responses:
+                    count(call_ids, _own_call_id(call))
             for entry in _unheld_stored_calls(message, form):
                 count(ids, entry.get("id"))
-                if form is WireForm.RESPONSES:
+                if responses:
                     count(call_ids, entry.get("call_id"))
-    return {value for counts in (ids, call_ids) for value, n in counts.items() if n > 1}
+
+    def repeated(counts: dict[str, int]) -> set[str]:
+        return {value for value, n in counts.items() if n > 1}
+
+    return repeated(ids), repeated(call_ids)
 
 
 def _unheld_stored_calls(message: AssistantMessage, form: WireForm) -> list[Mapping[str, Any]]:
@@ -930,7 +946,7 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
             # Same-id results pair in order; one stating another call is ambiguous.
             raise PrismError.duplicate_tool_call_id()
         if (
-            call.pairs_as in used.repeated or call.call_id in used.repeated
+            call.pairs_as in used.repeated_ids or call.call_id in used.repeated_call_ids
         ) and _states_another_call(result, call):
             # Where its id repeats anywhere in the request, another step too,
             # a result stating another call's name or arguments is ambiguous;
