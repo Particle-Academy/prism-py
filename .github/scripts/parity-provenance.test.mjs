@@ -110,6 +110,44 @@ test('the drift job against main is report-only and runs nothing from prism-pari
   assert.doesNotMatch(drift, /exit [1-9]/);
 });
 
+test('no checkout in a job that runs parity code, or in publish, leaves the job token behind', () => {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift', 'publish']) {
+    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    const steps = text.split(/^ {6}- /m).filter(step => /^(?:name: [^\n]*\n {8})?uses: actions\/checkout@/.test(step));
+    assert(steps.length > 0, name);
+    for (const step of steps) assert.match(step, /^ {10}persist-credentials: false$/m, name + ': ' + step.split('\n')[0]);
+  }
+});
+
+test('the scheduled jobs run no package manager once prism-parity is on disk', () => {
+  const manager = /^ {8}(?:run: |\s*)(?:python3? -m )?(?:pip3?|uv|pipx|poetry|pdm|hatch|conda|npm|npx|pnpm|yarn)\s+(?:install|sync|add|ci|i|run|exec|build|develop)\b/m;
+  let scheduled = 0;
+  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift']) {
+    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    const on = text.slice(text.indexOf('\non:\n'), text.indexOf('\njobs:\n'));
+    if (!/^ {2}(?:schedule|workflow_dispatch):/m.test(on)) continue;
+    for (const job of text.split(/^ {2}(?=[a-zA-Z0-9_-]+:\s*$)/m)) {
+      const steps = job.split(/^ {6}- /m).slice(1);
+      const checkout = steps.findIndex(step => step.includes('repository: Particle-Academy/prism-parity'));
+      if (checkout < 0) continue;
+      scheduled++;
+      for (const step of steps.slice(checkout + 1)) assert.doesNotMatch(step, manager, name + ': ' + step.split('\n')[0]);
+      if (!steps.some(step => /run: python /.test(step))) continue;
+      assert(steps.slice(0, checkout).some(step => /^ {8}run: python -m pip install --quiet -e "\.\[dev\]"$/m.test(step)), name + ': the port is installed before the checkout');
+      for (const step of steps.slice(checkout + 1).filter(step => /run: python /.test(step))) {
+        assert.match(step, /^ {10}PYTHONPATH: \.parity\/loaders\/py\/src$/m, name + ': ' + step.split('\n')[0]);
+      }
+    }
+  }
+  assert.equal(scheduled, 2);
+});
+
+test('the drift job reads with contents: read only', () => {
+  const text = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
+  const drift = text.slice(text.indexOf('\n  drift:\n'));
+  assert.match(drift, /^ {4}permissions:\n {6}contents: read\n\n/m);
+});
+
 
 test('project pin helpers run only after the verified dependency policy gate', () => {
   const conformance = readFileSync(new URL('../workflows/conformance.yml', import.meta.url), 'utf8');
