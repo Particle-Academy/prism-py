@@ -105,6 +105,8 @@ class PrismError(Exception):
         self.message = message
         self.status = status
         self.body = body
+        #: The tool a tool call failure is about, for logs; never in the message.
+        self.tool_name: str | None = None
         self._stream_failure_usage: StreamFailureUsage | None = None
 
     def stream_failure_usage(self) -> StreamFailureUsage | None:
@@ -166,10 +168,18 @@ class PrismError(Exception):
 
     @classmethod
     def malformed_tool_call_arguments(cls, tool_name: str) -> PrismError:
-        return cls(
+        """Unusable tool call arguments.
+
+        The text is fixed and names no tool, byte for byte the same in every
+        language: a tool name is chosen by the model, and this text can reach
+        it. The name is kept on ``tool_name`` for logs.
+        """
+        error = cls(
             ErrorCode.MALFORMED_TOOL_CALL_ARGUMENTS,
-            f"Tool call arguments for tool {tool_name} are not valid JSON.",
+            "The arguments of this tool call are not valid JSON.",
         )
+        error.tool_name = tool_name
+        return error
 
     @classmethod
     def tool_call_arguments_not_an_object(cls, tool_name: str) -> PrismError:
