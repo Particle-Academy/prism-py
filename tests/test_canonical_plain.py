@@ -11,6 +11,7 @@ bodies a provider would receive.
 from __future__ import annotations
 
 from collections import OrderedDict, namedtuple
+from itertools import count
 from types import MappingProxyType
 from typing import Any
 
@@ -21,7 +22,9 @@ from prism import canonical
 from prism.errors import PrismError
 from prism.schema import NumberSchema, ObjectSchema, StringSchema
 from prism.value_objects.media import Text
-from prism.value_objects.messages import UserMessage
+from prism.value_objects.messages import AssistantMessage, ToolResultMessage, UserMessage
+from prism.value_objects.tool_call import ToolCall
+from prism.value_objects.tool_result import ToolResult
 
 
 class _ItemsDiffer(dict):  # type: ignore[type-arg]
@@ -149,3 +152,50 @@ def test_an_own_type_encodes_to_the_bytes_of_its_plain_dict() -> None:
         canonical.encode({"v": StringSchema("s", "d")})
         == '{"v":' + canonical.encode(StringSchema("s", "d").to_dict()) + "}"
     )
+
+
+def _changing_on_each_call(monkeypatch: pytest.MonkeyPatch) -> StringSchema:
+    """One of the package's own values whose to_dict writes something new each time."""
+    calls = count(1)
+    monkeypatch.setattr(StringSchema, "to_dict", lambda self: {"type": "string", "n": next(calls)})
+    return StringSchema("s", "d")
+
+
+def _holding(node: Any, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    if isinstance(node, dict):
+        found = [node] if all(key in node for key in keys) else []
+        return found + [hit for item in node.values() for hit in _holding(item, keys)]
+    if isinstance(node, list):
+        return [hit for item in node for hit in _holding(item, keys)]
+    return []
+
+
+# The routes that spread a user message's attributes into the request.
+@pytest.mark.parametrize("route", ["anthropic", "openai", "mistral"])
+def test_one_value_written_twice_in_a_body_is_sent_the_same_both_times(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    value = _changing_on_each_call(monkeypatch)
+    outcome = send(route, [UserMessage("hi", [], {"first": value, "second": value})])
+    if outcome.refused is not None:
+        assert outcome.requests == 0
+        return
+    (spread,) = _holding(outcome.body, ("first", "second"))
+    assert spread["first"] == spread["second"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_tool_call_arguments_holding_a_value_that_writes_itself_send_nothing(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    value = _changing_on_each_call(monkeypatch)
+    outcome = send(
+        route,
+        [
+            UserMessage("hi"),
+            AssistantMessage("", [ToolCall("call_1", "probe", {"q": value})]),
+            ToolResultMessage([ToolResult("call_1", "probe", {}, "ok")]),
+        ],
+    )
+    assert outcome.refused is not None, outcome.body
+    assert outcome.requests == 0
