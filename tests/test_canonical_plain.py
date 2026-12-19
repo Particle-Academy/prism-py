@@ -20,6 +20,7 @@ from tests.replay_wire import ROUTES, send
 from prism import canonical
 from prism.errors import PrismError
 from prism.schema import NumberSchema, ObjectSchema, StringSchema
+from prism.value_objects.media import Text
 from prism.value_objects.messages import UserMessage
 
 
@@ -83,17 +84,34 @@ def test_a_callers_object_that_writes_itself_is_refused() -> None:
     assert raised.value.code == "canonical_json_unencodable"
 
 
-class _OddSchema(StringSchema):
-    """One of the package's own types whose to_dict returns something that is not a plain dict."""
+class _UserSchema(StringSchema):
+    """A caller's subclass of one of the package's types that changes nothing."""
 
-    def __init__(self, written: Any) -> None:
-        super().__init__("s", "d")
-        object.__setattr__(self, "_written", written)
 
-    def to_dict(self) -> Any:
-        if isinstance(self._written, Exception):
-            raise self._written
-        return self._written
+class _UserText(Text):
+    """A caller's subclass of one of the package's types that changes nothing."""
+
+
+class _RewritingSchema(StringSchema):
+    """A caller's subclass that writes its own plain dict."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": "string", "name": "s", "description": "rewritten"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [_UserSchema("s", "d"), _UserText("hello"), _RewritingSchema("s", "d")],
+    ids=[
+        "schema subclass overriding nothing",
+        "text subclass overriding nothing",
+        "subclass overriding to_dict",
+    ],
+)
+def test_a_callers_subclass_of_an_own_type_is_refused(value: Any) -> None:
+    with pytest.raises(PrismError) as raised:
+        canonical.encode({"v": value})
+    assert raised.value.code == "canonical_json_unencodable"
 
 
 @pytest.mark.parametrize(
@@ -101,17 +119,26 @@ class _OddSchema(StringSchema):
     [OrderedDict(type="string"), [1], "text", RuntimeError("boom"), {"k": object()}, {1: "x"}],
     ids=["ordered dict", "list", "string", "raises", "unwritable value", "integer key"],
 )
-def test_an_own_type_whose_to_dict_is_not_plain_data_is_refused(written: Any) -> None:
+def test_an_own_type_whose_to_dict_is_not_plain_data_is_refused(
+    monkeypatch: pytest.MonkeyPatch, written: Any
+) -> None:
+    def to_dict(self: StringSchema) -> Any:
+        if isinstance(written, Exception):
+            raise written
+        return written
+
+    monkeypatch.setattr(StringSchema, "to_dict", to_dict)
     with pytest.raises(PrismError) as raised:
-        canonical.encode({"v": _OddSchema(written)})
+        canonical.encode({"v": StringSchema("s", "d")})
     assert raised.value.code == "canonical_json_unencodable"
 
 
-def test_an_own_type_whose_to_dict_returns_itself_is_refused() -> None:
-    schema = _OddSchema(None)
-    object.__setattr__(schema, "_written", schema)
+def test_an_own_type_whose_to_dict_returns_itself_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(StringSchema, "to_dict", lambda self: self)
     with pytest.raises(PrismError) as raised:
-        canonical.encode({"v": schema})
+        canonical.encode({"v": StringSchema("s", "d")})
     assert raised.value.code == "canonical_json_unencodable"
 
 
