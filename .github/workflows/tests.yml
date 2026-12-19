@@ -23,6 +23,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The probe and runner tests are part of the suite, not a separate
       # category, so the corpus has to be here for `pytest` to mean anything.
@@ -72,30 +74,37 @@ jobs:
         with:
           repository: Particle-Academy/prism-harness-py
           path: .ports/prism-harness-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-perplexity-py
           path: .ports/prism-perplexity-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-opentelemetry-py
           path: .ports/prism-opentelemetry-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-memory-py
           path: .ports/prism-memory-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-mcp-py
           path: .ports/prism-mcp-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-browser-py
           path: .ports/prism-browser-py
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Particle-Academy/prism-human-plus-py
           path: .ports/prism-human-plus-py
+          persist-credentials: false
 
       - name: Install
         run: python -m pip install --quiet -e ".[dev]"
