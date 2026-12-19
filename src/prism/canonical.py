@@ -27,14 +27,42 @@ import json
 import math
 from typing import Any
 
-__all__ = ["encode", "normalize"]
+__all__ = ["encode", "is_json_native", "json_form", "normalize"]
+
+
+def is_json_native(value: Any) -> bool:
+    """Whether :mod:`json` writes ``value`` as it is: no resolving left to do.
+
+    ``None``, ``str``, ``bool``, ``int``, ``float``, ``dict``, ``list`` and
+    ``tuple``, subclasses included, as :func:`normalize` takes them.
+    """
+    return value is None or isinstance(value, (str, bool, int, float, dict, list, tuple))
+
+
+def json_form(value: Any) -> Any:
+    """One step of resolving ``value`` for JSON: its ``to_dict()`` result.
+
+    THE resolver. :func:`normalize` reads it, and so does the walk that takes
+    ``cache_control`` out of tool output (``prism.cache_marks``), so the two
+    cannot come to resolve an object differently: what the walk checks is what
+    is sent. Only for a value :func:`is_json_native` does not take; anything
+    without a callable ``to_dict`` is refused here, as JSON cannot write it.
+
+    :raises TypeError: ``value`` is not JSON encodable.
+    """
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+
+    raise TypeError(f"{type(value).__name__} is not JSON encodable")
 
 
 def normalize(value: Any) -> Any:
     """Recursively rewrite ``value`` into a shape :func:`json.dumps` renders canonically.
 
     The only rewrite is the integral-float one; everything else is passed
-    through so the caller's key order and explicit ``None``s survive.
+    through so the caller's key order and explicit ``None``s survive. An
+    object is sent as :func:`json_form` resolves it.
     """
     if value is None or isinstance(value, (str, bool, int)):
         # bool before int on purpose: bool is a subclass of int in Python and
@@ -60,11 +88,7 @@ def normalize(value: Any) -> Any:
             items.append(normalize(item))
         return items
 
-    to_dict = getattr(value, "to_dict", None)
-    if callable(to_dict):
-        return normalize(to_dict())
-
-    raise TypeError(f"{type(value).__name__} is not JSON encodable")
+    return normalize(json_form(value))
 
 
 def encode(value: Any) -> str:

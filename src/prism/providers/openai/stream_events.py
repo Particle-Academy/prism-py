@@ -6,6 +6,8 @@ from typing import Any
 
 from prism._php import data_get
 from prism.enums import FinishReason
+from prism.errors import PrismError
+from prism.providers.openai.maps import received_function_call
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -17,10 +19,92 @@ from prism.streaming.events import (
     ToolCallEvent,
 )
 from prism.value_objects.stream_failure_usage import StreamFailureUsage
-from prism.value_objects.tool_call import ToolCall
 from prism.value_objects.usage import Usage
 
-__all__ = ["map_stream_event"]
+__all__ = ["StreamedCalls", "map_stream_event"]
+
+
+#: The fields that say which call an item is: what opened it must close it.
+_IDENTITY = ("type", "id", "call_id", "name")
+
+
+class StreamedCalls:
+    """What each streamed item opened with, and the arguments streamed for it.
+
+    A call is closed by ``response.output_item.done``; what opened it and what
+    closed it must be the same call, and the arguments it closed with the
+    arguments streamed for it. Arguments streamed for no open item belong to
+    no call.
+    """
+
+    def __init__(self) -> None:
+        self._opened: dict[Any, dict[str, Any]] = {}
+        self._streamed: dict[Any, str] = {}
+        self._closed: set[Any] = set()
+
+    def check(self, payload: dict[str, Any]) -> None:
+        """Check one payload against what came before it.
+
+        :raises PrismError: ``unreplayable_stored_content`` when an item closes
+            as another call than it opened as; ``malformed_tool_call_arguments``
+            when a call closes with other arguments than were streamed for it,
+            or arguments arrive for no open call.
+        """
+        kind = payload.get("type")
+        if kind == "response.output_item.added":
+            item = payload.get("item")
+            at = payload.get("output_index")
+            if isinstance(item, dict):
+                self._opened[at] = item
+                self._streamed[at] = ""
+                self._closed.discard(at)
+        elif kind == "response.function_call_arguments.delta":
+            at = self._open_item_of(payload)
+            if any(
+                other != at and other not in self._closed and item.get("type") == "function_call"
+                for other, item in self._opened.items()
+            ):
+                # Arguments arriving while another call is open cannot be told
+                # to belong to the one they name rather than to both.
+                raise PrismError.malformed_tool_call_arguments(_str(self._opened[at].get("name")))
+            delta = payload.get("delta")
+            self._streamed[at] += delta if isinstance(delta, str) else "]"
+        elif kind == "response.function_call_arguments.done":
+            at = self._open_item_of(payload)
+            given = payload.get("arguments")
+            if self._streamed[at] != "" and given != self._streamed[at]:
+                raise PrismError.malformed_tool_call_arguments(_str(self._opened[at].get("name")))
+        elif kind == "response.output_item.done":
+            self._close(payload)
+
+    def _open_item_of(self, payload: dict[str, Any]) -> Any:
+        at = payload.get("output_index")
+        opened = self._opened.get(at)
+        if (
+            opened is None
+            or at in self._closed
+            or opened.get("type") != "function_call"
+            or payload.get("item_id") not in (None, opened.get("id"))
+        ):
+            raise PrismError.malformed_tool_call_arguments("")
+        return at
+
+    def _close(self, payload: dict[str, Any]) -> None:
+        at = payload.get("output_index")
+        item = payload.get("item")
+        opened = self._opened.get(at)
+        if opened is None or not isinstance(item, dict) or at in self._closed:
+            return
+        self._closed.add(at)
+        if any(opened.get(field) != item.get(field) for field in _IDENTITY if field in opened):
+            raise PrismError.unreplayable_stored_content()
+        # The arguments streamed for it, else those it opened with: the item
+        # must close with them, never without them.
+        streamed = self._streamed.get(at, "")
+        if streamed == "" and isinstance(opened.get("arguments"), str):
+            streamed = opened["arguments"]
+        if streamed != "" and item.get("arguments") != streamed:
+            raise PrismError.malformed_tool_call_arguments(_str(item.get("name")))
 
 
 def map_stream_event(
@@ -86,11 +170,9 @@ def _tool_call(payload: dict[str, Any]) -> StreamEvent | None:
         return None
 
     return ToolCallEvent(
-        tool_call=ToolCall(
-            id=_str(item.get("call_id")) or _str(item.get("id")),
-            name=_str(item.get("name")),
-            arguments=ToolCall.storable_arguments(item.get("arguments")),
-        ),
+        # The same call the complete reply gives: the call id minted once when
+        # missing, the item id kept apart as the provider gave it.
+        tool_call=received_function_call({**item, "name": _str(item.get("name"))}),
         message_id=_str(payload.get("item_id")) or _str(item.get("id")),
     )
 

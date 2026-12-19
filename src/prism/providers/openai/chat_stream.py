@@ -17,6 +17,7 @@ from typing import Any
 from prism._php import data_get
 from prism.enums import FinishReason
 from prism.errors import PrismError
+from prism.providers.minted_ids import resolve_tool_call_id
 from prism.providers.openai.chat_completions import chat_usage, map_chat_finish_reason
 from prism.streaming.events import (
     ErrorEvent,
@@ -46,7 +47,7 @@ class ChatCompletionsStreamMapper:
         self._refusal = ""
         self._finish_reason: FinishReason | None = None
         self._usage: Usage | None = None
-        self._tool_calls: dict[int, dict[str, str]] = {}
+        self._tool_calls: dict[int, dict[str, Any]] = {}
         self._failure = StreamFailureUsageTracker("openai")
 
     def map(self, payload: dict[str, Any]) -> list[StreamEvent]:
@@ -135,12 +136,13 @@ class ChatCompletionsStreamMapper:
             events.append(
                 ToolCallEvent(
                     tool_call=ToolCall(
-                        id=call["id"] or f"call_{uuid.uuid4().hex}",
+                        id=resolve_tool_call_id(call["id"], "openai"),
                         name=call["name"],
                         # Kept as the text the model sent. Reading it through
                         # decoded_arguments() is where a cut-off or non-object
                         # value is refused, never read as "no arguments".
-                        arguments=call["args"],
+                        # No arguments streamed at all is none given.
+                        arguments=call["args"] if call["given"] else "null",
                     ),
                     message_id=self._message_id,
                 )
@@ -189,15 +191,17 @@ class ChatCompletionsStreamMapper:
             if not isinstance(index, int) or isinstance(index, bool):
                 index = position
 
-            current = self._tool_calls.get(index, {"id": "", "name": "", "args": ""})
+            current = self._tool_calls.get(
+                index, {"id": "", "name": "", "args": "", "given": False}
+            )
             name = _string(data_get(raw, "function.name"))
             if name:
-                current = {**current, "name": name, "args": ""}
+                current = {**current, "name": name, "args": "", "given": False}
 
             current["id"] = current["id"] or _string(raw.get("id"))
-            current["args"] = ToolCall.append_argument_fragment(
-                current["args"], data_get(raw, "function.arguments")
-            )
+            fragment = data_get(raw, "function.arguments")
+            current["args"] = ToolCall.append_argument_fragment(current["args"], fragment)
+            current["given"] = current["given"] or fragment is not None
             self._tool_calls[index] = current
 
 

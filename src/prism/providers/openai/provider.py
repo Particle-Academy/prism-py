@@ -94,8 +94,9 @@ from prism.providers.openai.moderation import build_moderation_body, parse_moder
 from prism.providers.openai.rate_limits import parse_rate_limits
 from prism.providers.openai.request_body import build_request_body
 from prism.providers.openai.response import parse_text_response
-from prism.providers.openai.stream_events import map_stream_event
+from prism.providers.openai.stream_events import StreamedCalls, map_stream_event
 from prism.providers.openai.structured_body import build_structured_body
+from prism.providers.received_calls import refuse_repeated_streamed_ids
 from prism.streaming.events import ErrorEvent, StreamEvent
 from prism.streaming.failure_usage import StreamFailureUsageTracker, failure_aware_sse
 from prism.structured.from_text import structured_from_text_response
@@ -198,6 +199,10 @@ class OpenAI(Provider):
         )
         return provider
 
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Always: a system message in the list is mapped in place, as a system turn."""
+        return True
+
     def text(self, request: Request) -> Response:
         if self.api_format == CHAT_COMPLETIONS:
             decoded, headers = self._chat_send(build_chat_request_body(request), request)
@@ -248,9 +253,9 @@ class OpenAI(Provider):
             )
 
         if chat:
-            return self._chat_events(response.chunks, request.model)
+            return refuse_repeated_streamed_ids(self._chat_events(response.chunks, request.model))
 
-        return self._events(response.chunks)
+        return refuse_repeated_streamed_ids(self._events(response.chunks))
 
     def _chat_events(self, chunks: Iterator[str], model: str) -> Iterator[StreamEvent]:
         """One mapper per stream; it holds half-assembled text and tool calls."""
@@ -275,6 +280,7 @@ class OpenAI(Provider):
 
     def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
         failure = StreamFailureUsageTracker("openai")
+        calls = StreamedCalls()
         with closing(failure_aware_sse(chunks, failure.snapshot)) as payloads:
             for payload in payloads:
                 if isinstance(payload, ErrorEvent):
@@ -290,6 +296,7 @@ class OpenAI(Provider):
                     )
                     break
                 failure.record(parsed)
+                calls.check(parsed)
                 event = map_stream_event(parsed, failure.snapshot())
 
                 if event is not None:

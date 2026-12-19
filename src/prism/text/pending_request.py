@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from prism.cache_marks import CacheMarkHook
 from prism.enums import Provider as ProviderName
 from prism.enums import ToolChoice
 from prism.errors import ErrorCode, PrismError
@@ -54,6 +55,7 @@ class PendingRequest:
         self._provider_options: dict[str, Any] = {}
         self._provider_tools: list[ProviderTool] = []
         self._reasoning_enabled: bool | None = None
+        self._on_cache_marks_dropped: CacheMarkHook | None = None
 
     # -- provider ----------------------------------------------------------
 
@@ -173,6 +175,20 @@ class PendingRequest:
         self._client_options = dict(options or {})
         return self
 
+    def with_on_cache_marks_dropped(self, hook: CacheMarkHook | None) -> PendingRequest:
+        """Hear what the request drops, before it is sent.
+
+        ``hook`` is called once per request that drops anything, with all of
+        that request's marks (its tool output's and its breakpoint budget's),
+        each carrying its ``step``; never with an empty list. This core makes
+        one request per call, so it is called at most once per call, and
+        ``step`` is always 0. A hook that raises stops the request: nothing is
+        sent, and the exception reaches the caller as raised. The log lines
+        are the same with a hook as without.
+        """
+        self._on_cache_marks_dropped = hook
+        return self
+
     # -- terminals ---------------------------------------------------------
 
     def to_request(self) -> Request:
@@ -234,7 +250,12 @@ class PendingRequest:
         # most of them are unported. Narrowed here rather than there, so adding
         # a capability does not have to touch the contract every provider
         # implements.
-        events: Iterator[StreamEvent] = self._provider.stream(self.to_request())
+        request = self.to_request().report_cache_marks_to(self._on_cache_marks_dropped)
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages. The hook hears the request's
+        # marks then too, before anything is sent.
+        events: Iterator[StreamEvent] = self._provider.stream(request)
 
         return events
 
@@ -246,4 +267,9 @@ class PendingRequest:
                 "No provider configured. Call using(<provider>, <model>) first.",
             )
 
-        return self._provider.text(self.to_request())
+        request = self.to_request().report_cache_marks_to(self._on_cache_marks_dropped)
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages. The hook hears the request's
+        # marks then too, before anything is sent.
+        return self._provider.text(request)

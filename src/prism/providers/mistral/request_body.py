@@ -6,6 +6,8 @@ from typing import Any
 
 from prism._php import where_not_null
 from prism.providers.mistral.maps import map_messages, map_tool_choice, map_tools
+from prism.providers.prompt_cache import mistral_prompt_cache
+from prism.providers.provider_tools import refuse_provider_tools
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
 
@@ -25,6 +27,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
     An empty list sent as ``"tools": []`` changes ``tool_choice`` defaults on
     some models and is rejected outright by others.
     """
+    refuse_provider_tools(request.provider_tools, "Mistral")
     tools = map_tools(request.tools)
 
     return {
@@ -40,6 +43,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
                 "tool_choice": map_tool_choice(request.tool_choice) if tools else None,
             }
         ),
+        **mistral_prompt_cache(request),
     }
 
 
@@ -57,6 +61,7 @@ def build_structured_body(request: StructuredRequest) -> dict[str, Any]:
     caller who declared tools on a structured request would otherwise get an
     error from the provider naming a conflict they did not create.
     """
+    refuse_provider_tools(request.provider_tools, "Mistral")
     schema = request.schema
 
     return {
@@ -81,6 +86,7 @@ def build_structured_body(request: StructuredRequest) -> dict[str, Any]:
                 "reasoning_effort": request.provider_options.get("reasoning_effort"),
             }
         ),
+        **mistral_prompt_cache(request),
     }
 
 
