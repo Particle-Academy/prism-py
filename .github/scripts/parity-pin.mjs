@@ -43,11 +43,16 @@ function main() {
     assertMerged(sha, github(`compare/${sha}...main`));
     console.log(`Pinned corpus ${sha} is merged into prism-parity main.`);
   } else {
-    const branches = github(`commits/${sha}/branches-where-head`);
-    if (!Array.isArray(branches)) throw new Error('Could not verify the pinned parity branch provenance; refusing to continue.');
-    if (!branches.some(branch => branch?.commit?.sha === sha)) {
-      assertMerged(sha, github(`compare/${sha}...main`));
+    // A pull request may pin a reviewed prism-parity branch head that has not
+    // merged yet. Every other run (push, schedule, dispatch, or no event at all)
+    // executes only a revision already merged into prism-parity main.
+    let atBranchHead = false;
+    if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+      const branches = github(`commits/${sha}/branches-where-head`);
+      if (!Array.isArray(branches)) throw new Error('Could not verify the pinned parity branch provenance; refusing to continue.');
+      atBranchHead = branches.some(branch => branch?.commit?.sha === sha);
     }
+    if (!atBranchHead) assertMerged(sha, github(`compare/${sha}...main`));
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
     console.log(sha);
   }
