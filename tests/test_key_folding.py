@@ -79,8 +79,8 @@ ATTRIBUTE_KEYS: list[tuple[str, str]] = [
     ("fullwidth with dotless i", _fullwidth("call_") + DOTLESS_I + "d"),
     # Compatibility forms of a capital letter with no lower-case mapping of
     # their own: only NFKC before case folding brings them to the key.
-    ("script capital r", "\u211Bole"),
-    ("modifier capital r", "\u1D3Fole"),
+    ("script capital r", "\u211bole"),
+    ("modifier capital r", "\u1d3fole"),
 ]
 
 
@@ -121,7 +121,7 @@ STRUCTURAL_KEYS: list[tuple[str, str]] = [
     ("fullwidth", _fullwidth("type")),
     ("fullwidth with capital i with dot", _fullwidth("CALL_") + CAPITAL_I_DOT + "D"),
     ("fullwidth upper case", _fullwidth("ROLE")),
-    ("modifier capital i", "\u1D35d"),
+    ("modifier capital i", "\u1d35d"),
     ("script capital i", "\u2110NPUT"),
 ]
 
