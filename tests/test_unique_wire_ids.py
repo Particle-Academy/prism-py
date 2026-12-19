@@ -29,11 +29,12 @@ from prism import (
     canonical,
 )
 from prism.http import UrllibTransport
+from prism.providers.openai.maps import received_function_call
 from prism.value_objects import Message
 
 VECTORS_PATH = Path(__file__).parent / "fixtures" / "wire-id-vectors.json"
 #: The shared vectors, pinned by hash.
-VECTORS_SHA256 = "8a2525c69c880a86c251703efaad92c93ba46935f7a41ebdef78db8b381a47f4"
+VECTORS_SHA256 = "b52c6d9e4b8c6b7bba116597b92aa535dc2690831629927f75aa80b6e6d2a40c"
 VECTORS = json.loads(VECTORS_PATH.read_bytes().decode("utf-8"))
 
 REFUSAL_TEXT = (
@@ -110,11 +111,19 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorder]:
     yield recording
 
 
-def _send(recorder: Recorder, route: Any, messages: list[Message]) -> dict[str, Any]:
+def _send(
+    recorder: Recorder,
+    route: Any,
+    messages: list[Message],
+    options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     _name, provider, model, config, reply = route
     recorder.reply = reply
     recorder.requests.clear()
-    Prism.text().using(provider, model, dict(config)).with_messages(messages).as_text()
+    pending = Prism.text().using(provider, model, dict(config)).with_messages(messages)
+    if options is not None:
+        pending = pending.with_provider_options(options)
+    pending.as_text()
     assert len(recorder.requests) == 1
     body = recorder.requests[0].body
     assert body is not None
@@ -122,12 +131,20 @@ def _send(recorder: Recorder, route: Any, messages: list[Message]) -> dict[str, 
     return decoded
 
 
-def _refused(recorder: Recorder, route: Any, messages: list[Message]) -> PrismError:
+def _refused(
+    recorder: Recorder,
+    route: Any,
+    messages: list[Message],
+    options: dict[str, Any] | None = None,
+) -> PrismError:
     _name, provider, model, config, reply = route
     recorder.reply = reply
     recorder.requests.clear()
+    pending = Prism.text().using(provider, model, dict(config)).with_messages(messages)
+    if options is not None:
+        pending = pending.with_provider_options(options)
     with pytest.raises(PrismError) as raised:
-        Prism.text().using(provider, model, dict(config)).with_messages(messages).as_text()
+        pending.as_text()
     assert recorder.requests == []
     return raised.value
 
@@ -281,8 +298,9 @@ def test_ambiguous_pairing_is_refused_and_nothing_is_sent(
     responses = route[0] == "openai-responses"
     error = _refused(recorder, route, _messages(vector["messages"], responses=responses))
 
-    assert error.code == vector["expected"]["refused"] == "duplicate_tool_call_id"
-    assert error.message == REFUSAL_TEXT
+    assert error.code == vector["expected"]["refused"]
+    if error.code == "duplicate_tool_call_id":
+        assert error.message == REFUSAL_TEXT
     for leaked in ("c1", "c2", "Paris", "Rome", "weather"):
         assert leaked not in str(error)
 
@@ -333,8 +351,21 @@ def test_every_vector_reaches_mistral_with_unique_ids_it_accepts(
 
 
 def test_the_pinned_mistral_bump_vector(recorder: Recorder) -> None:
+    """The bump pins the renamed call ids; each call is answered, as a call
+    no result answers is refused."""
     bump = VECTORS["mistral"]["bump"]
-    body = _send(recorder, ROUTE["mistral"], _messages(bump["messages"], responses=False))
+    asked = [call for message in bump["messages"] for call in message.get("tool_calls", [])]
+    answered = [
+        *bump["messages"],
+        {
+            "role": "tool_results",
+            "results": [
+                {"id": call["id"], "content": f"Sunny in {call['arguments']['city']}"}
+                for call in asked
+            ],
+        },
+    ]
+    body = _send(recorder, ROUTE["mistral"], _messages(answered, responses=False))
     want = [call["id"] for call in bump["expected"]["sent"][0]["tool_calls"]]
 
     assert _ids(_sent(body, "mistral"), "call") == want
@@ -792,10 +823,10 @@ def _response_turns(items: list[dict[str, Any]], *, stored: bool) -> list[Messag
             )
         for item in [] if stored else pending:
             if item["type"] == "function_call":
-                call = ToolCall(
-                    item["id"], item["name"], item["arguments"], result_id=item["call_id"]
+                # The call as core records it on receipt: its item id kept apart.
+                messages.append(
+                    AssistantMessage("", tool_calls=[received_function_call(dict(item))])
                 )
-                messages.append(AssistantMessage("", tool_calls=[call]))
             else:
                 text = "".join(part["text"] for part in item["content"])
                 messages.append(AssistantMessage(text))
@@ -883,13 +914,83 @@ def test_every_built_responses_turn_is_sent_as_pinned(
 CORE = VECTORS["core"]["vectors"]
 
 
-def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
+class _Literal:
+    """A number as the vectors file writes it."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def respelled(self) -> bool:
+        """Whether this port's encoder would write the number otherwise."""
+        value: Any = float(self.text) if any(c in self.text for c in ".eE") else int(self.text)
+        try:
+            return canonical.encode(value) != self.text
+        except ValueError:
+            return True
+
+
+#: The core vectors once more, each number kept as its literal.
+CORE_LITERALS = json.loads(
+    VECTORS_PATH.read_bytes().decode("utf-8"), parse_float=_Literal, parse_int=_Literal
+)["core"]["vectors"]
+
+
+def _holds_respelled(value: Any) -> bool:
+    if isinstance(value, _Literal):
+        return value.respelled()
+    if isinstance(value, dict):
+        return any(_holds_respelled(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_holds_respelled(item) for item in value)
+    return False
+
+
+def _exact_text(value: Any) -> str:
+    """``value`` as JSON text, each number as its literal in the vectors file."""
+    if isinstance(value, _Literal):
+        return value.text
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k)}:{_exact_text(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_exact_text(item) for item in value) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _recorded_call(call: dict[str, Any], literal: dict[str, Any]) -> ToolCall:
+    """A vector's call as core reads a stored call record.
+
+    Arguments holding a number this port would write otherwise are handed on
+    as their exact text, as a provider sends them; absent arguments stay absent.
+    """
+    record: dict[str, Any] = {
+        "id": call["id"],
+        "name": call["name"],
+        "result_id": call.get("call_id"),
+        "reasoning_id": call.get("reasoning_id"),
+        "reasoning_summary": [] if call.get("reasoning_id") else None,
+    }
+    if "arguments" in call:
+        given = literal["arguments"]
+        record["arguments"] = (
+            _exact_text(given)
+            if _holds_respelled(given)
+            else json.loads(json.dumps(call["arguments"]))
+        )
+    if "provider_item_id" in call:
+        record["provider_item_id"] = call["provider_item_id"]
+    return ToolCall.from_dict(record)
+
+
+def _core_messages(
+    vector_messages: list[dict[str, Any]], literal_messages: list[dict[str, Any]] | None = None
+) -> list[Message]:
     """A core vector's messages as core messages.
 
     A result's name and arguments are those it records, none when absent.
     """
     built: list[Message] = []
-    for message in vector_messages:
+    literals = vector_messages if literal_messages is None else literal_messages
+    for message, literal in zip(vector_messages, literals, strict=True):
         if message["role"] == "user":
             built.append(UserMessage(message["content"]))
         elif message["role"] == "assistant":
@@ -899,17 +1000,10 @@ def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
                 if key in message
             }
             calls = [
-                ToolCall(
-                    call["id"],
-                    call["name"],
-                    call["arguments"]
-                    if isinstance(call["arguments"], str)
-                    else dict(call["arguments"]),
-                    result_id=call.get("call_id"),
-                    reasoning_id=call.get("reasoning_id"),
-                    reasoning_summary=[] if call.get("reasoning_id") else None,
+                _recorded_call(call, literal_call)
+                for call, literal_call in zip(
+                    message.get("tool_calls", []), literal.get("tool_calls", []), strict=True
                 )
-                for call in message.get("tool_calls", [])
             ]
             built.append(AssistantMessage("", tool_calls=calls, additional_content=stored))
         else:
@@ -930,19 +1024,22 @@ def _core_messages(vector_messages: list[dict[str, Any]]) -> list[Message]:
     return built
 
 
-@pytest.mark.parametrize("vector", CORE, ids=[vector["id"] for vector in CORE])
+@pytest.mark.parametrize(
+    ("vector", "literal"), list(zip(CORE, CORE_LITERALS, strict=True)), ids=[v["id"] for v in CORE]
+)
 def test_every_core_vector_is_sent_or_refused_as_pinned(
-    recorder: Recorder, vector: dict[str, Any]
+    recorder: Recorder, vector: dict[str, Any], literal: dict[str, Any]
 ) -> None:
     route = ROUTE[vector["provider"]]
-    messages = _core_messages(vector["messages"])
+    messages = _core_messages(vector["messages"], literal["messages"])
     expected = vector["expected"]
+    options = vector.get("provider_options")
 
     if "refused" in expected:
-        assert _refused(recorder, route, messages).code == expected["refused"]
+        assert _refused(recorder, route, messages, options).code == expected["refused"]
         return
 
-    body = _send(recorder, route, messages)
+    body = _send(recorder, route, messages, options)
     if "items" in expected:
         assert body["input"] == expected["items"]
     else:

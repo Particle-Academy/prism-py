@@ -203,7 +203,7 @@ def test_a_stored_call_read_back_sends_an_id_exactly_when_it_has_a_provider_item
     stored = _received(_item(call_id="call_1", **given), delivery).to_dict()
 
     assert stored.get("provider_item_id") == item_id
-    assert ("provider_item_id" in stored) is (item_id is not None)
+    assert "provider_item_id" in stored
     read_back = ToolCall.from_dict(json.loads(json.dumps(stored)))
     assert read_back.provider_item_id == item_id
     sent = _sent_calls([read_back])
@@ -212,12 +212,27 @@ def test_a_stored_call_read_back_sends_an_id_exactly_when_it_has_a_provider_item
     ]
 
 
-def test_a_call_stored_without_a_provider_item_id_is_read_back_with_none() -> None:
+def test_a_call_stored_without_a_provider_item_id_reads_its_id_as_the_item_id() -> None:
     record = {"id": "fc_1", "name": "p", "arguments": {"q": 1}, "result_id": "k1"}
     call = ToolCall.from_dict(record)
 
-    assert call.provider_item_id is None
+    assert call.provider_item_id == "fc_1"
     assert [s.get("id") for s in _sent_calls([call])] == ["fc_1"]
+
+
+def test_a_call_stored_with_a_null_provider_item_id_is_sent_with_no_item_id() -> None:
+    record = {
+        "id": "fc_1",
+        "name": "p",
+        "arguments": {"q": 1},
+        "result_id": "k1",
+        "provider_item_id": None,
+    }
+    call = ToolCall.from_dict(record)
+
+    assert call.provider_item_id is None
+    assert ["id" in s for s in _sent_calls([call])] == [False]
+    assert call.to_dict()["provider_item_id"] is None
 
 
 #: A call and the result id its result states.
