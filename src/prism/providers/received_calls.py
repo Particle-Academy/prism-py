@@ -13,11 +13,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any
 
-from prism.errors import PrismError
+from prism.errors import ErrorCode, PrismError
 from prism.streaming.events import StreamEvent, ToolCallEvent
 from prism.value_objects.tool_call import ToolCall
 
-__all__ = ["refuse_repeated_received_ids", "refuse_repeated_streamed_ids", "result_key"]
+__all__ = [
+    "refuse_inexact_integers",
+    "refuse_repeated_received_ids",
+    "refuse_repeated_streamed_ids",
+    "result_key",
+]
 
 
 def result_key(tool_call: ToolCall) -> Any:
@@ -43,12 +48,26 @@ def refuse_repeated_received_ids(ids: Iterable[Any]) -> None:
         seen.add(value)
 
 
+def refuse_inexact_integers(tool_call: ToolCall) -> None:
+    """Refuse a received call whose arguments hold an integer no float holds
+    exactly, before it is handed on; any other reading of them is left to
+    whoever runs the call.
+
+    :raises PrismError: ``unsafe_integer``
+    """
+    try:
+        tool_call.decoded_arguments()
+    except PrismError as error:
+        if error.code == ErrorCode.UNSAFE_INTEGER:
+            raise
+
+
 def refuse_repeated_streamed_ids(events: Iterator[StreamEvent]) -> Iterator[StreamEvent]:
     """The events of one streamed response, refused at the first call under an id
-    an earlier call of it had: the earlier call's event has been yielded; the
-    repeat's never is.
+    an earlier call of it had, or holding an integer no float holds exactly: the
+    earlier calls' events have been yielded; that call's never is.
 
-    :raises PrismError: ``duplicate_tool_call_id``
+    :raises PrismError: ``duplicate_tool_call_id``, ``unsafe_integer``
     """
     seen: set[Any] = set()
     try:
@@ -58,6 +77,7 @@ def refuse_repeated_streamed_ids(events: Iterator[StreamEvent]) -> Iterator[Stre
                 if key in seen:
                     raise PrismError.duplicate_tool_call_id()
                 seen.add(key)
+                refuse_inexact_integers(event.tool_call)
             yield event
     finally:
         # Closed however this ends: refused, finished, or stopped by the caller.

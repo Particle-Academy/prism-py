@@ -60,6 +60,13 @@ class StreamedCalls:
                 self._closed.discard(at)
         elif kind == "response.function_call_arguments.delta":
             at = self._open_item_of(payload)
+            if any(
+                other != at and other not in self._closed and item.get("type") == "function_call"
+                for other, item in self._opened.items()
+            ):
+                # Arguments arriving while another call is open cannot be told
+                # to belong to the one they name rather than to both.
+                raise PrismError.malformed_tool_call_arguments(_str(self._opened[at].get("name")))
             delta = payload.get("delta")
             self._streamed[at] += delta if isinstance(delta, str) else "]"
         elif kind == "response.function_call_arguments.done":
@@ -91,7 +98,11 @@ class StreamedCalls:
         self._closed.add(at)
         if any(opened.get(field) != item.get(field) for field in _IDENTITY if field in opened):
             raise PrismError.unreplayable_stored_content()
+        # The arguments streamed for it, else those it opened with: the item
+        # must close with them, never without them.
         streamed = self._streamed.get(at, "")
+        if streamed == "" and isinstance(opened.get("arguments"), str):
+            streamed = opened["arguments"]
         if streamed != "" and item.get("arguments") != streamed:
             raise PrismError.malformed_tool_call_arguments(_str(item.get("name")))
 

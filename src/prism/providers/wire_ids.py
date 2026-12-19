@@ -66,7 +66,12 @@ from enum import Enum
 from typing import Any, TypeGuard
 
 from prism.errors import PrismError
-from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage
+from prism.value_objects.messages import (
+    AssistantMessage,
+    Message,
+    ToolResultMessage,
+    UserMessage,
+)
 from prism.value_objects.tool_call import ToolCall
 from prism.value_objects.tool_result import ToolResult
 
@@ -174,6 +179,8 @@ class _Used:
         self.continues_a_response = False
         #: Whether a result naming no call anywhere is to be refused.
         self.orphaned = False
+        #: The call ids results continuing a stored response were sent under.
+        self.continued: set[str] = set()
 
     def __contains__(self, value: object) -> bool:
         return value in self._ids
@@ -442,6 +449,11 @@ def unique_wire_ids(
             view.messages[index] = _results(message, form, used, latest)
             if message.tool_results:
                 in_run = False
+        elif isinstance(message, UserMessage):
+            # A user message ends the request turn: a result after it answers
+            # no call of an earlier step, and is late.
+            latest = None
+            in_run = False
 
     # Stored content holding no call, whose arguments cannot be read and that
     # nothing answers, is malformed; so is a call with arguments that cannot
@@ -722,7 +734,7 @@ def _stored_list(message: AssistantMessage, form: WireForm) -> list[Mapping[str,
     elif form is WireForm.RESPONSES:
         replay = message.additional_content.get("output_items")
         if isinstance(replay, list) and replay:
-            return list(replayable_items(replay))
+            return list(replayable_items(replay, provider_run=True))
     return None
 
 
@@ -788,11 +800,7 @@ def response_item_id(tool_call: ToolCall) -> str | None:
     before the field existed, or by the host) has an item id only when its id
     is not its call id.
     """
-    if tool_call.provider_item_id is not None:
-        return tool_call.provider_item_id if _is_id(tool_call.provider_item_id) else None
-    if _is_id(tool_call.result_id) and _is_id(tool_call.id) and tool_call.id != tool_call.result_id:
-        return tool_call.id
-    return None
+    return tool_call.provider_item_id if _is_id(tool_call.provider_item_id) else None
 
 
 def _usable_id(value: Any) -> str:
@@ -855,7 +863,7 @@ def _canonical_arguments(name: Any, value: Any) -> str | None:
     to; None when unreadable."""
     probe = ToolCall("", name if isinstance(name, str) else "", ToolCall.storable_arguments(value))
     try:
-        return arguments_key(probe.decoded_arguments())
+        return arguments_key(probe.readable_arguments())
     except (PrismError, TypeError, ValueError):
         return None
 
@@ -1175,6 +1183,13 @@ def _stored_blocks(
     if appended:
         view.appended[index] = appended
 
+    # A call the provider runs and a client call under one id in one message:
+    # no result can say which of the two it answers.
+    every = [*in_order, *(by_position[p] for p, _block in blocks)]
+    server_ids = {call.pairs_as for call in every if call.server and _is_id(call.pairs_as)}
+    if any(not call.server and call.pairs_as in server_ids for call in every):
+        raise PrismError.duplicate_tool_call_id()
+
     held = set(tied.values())
     shared = {call.pairs_as for call in in_order if _is_id(call.pairs_as)}
     for p, _block in blocks:
@@ -1325,8 +1340,18 @@ def _result(result: ToolResult, form: WireForm, used: _Used, calls: _Answering) 
     every = used.call_ids_anywhere or _Claims(form)
     if form is WireForm.RESPONSES:
         # Sent under its result id, else its own id; never null.
-        emitted = used.take(_sendable_call_id(result.tool_call_result_id, named))
-        _orphan(used, _names_no_call_anywhere(result, form, every))
+        sendable = _sendable_call_id(result.tool_call_result_id, named)
+        names_no_call = _names_no_call_anywhere(result, form, every)
+        if used.continues_a_response and names_no_call and sendable in used.continued:
+            # Two leading results under one call id continue no call of the
+            # stored response: each names no call, refused last. Held apart
+            # until then, under an id of its own, as it is never sent.
+            used.orphaned = True
+            return replace(result, tool_call_result_id=used.claim(sendable))
+        emitted = used.take(sendable)
+        if used.continues_a_response and names_no_call:
+            used.continued.add(emitted)
+        _orphan(used, names_no_call)
         if emitted == result.tool_call_result_id:
             return result
         return replace(result, tool_call_result_id=emitted)

@@ -193,7 +193,7 @@ def _map_assistant_message(message: AssistantMessage) -> dict[str, Any]:
     if message.tool_calls:
         # Refuses unusable arguments here, as the other providers' maps do.
         for call in message.tool_calls:
-            call.decoded_arguments()
+            call.readable_arguments()
 
         body["tool_calls"] = [
             {

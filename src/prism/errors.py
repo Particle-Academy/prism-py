@@ -69,6 +69,9 @@ class ErrorCode(str, Enum):
     #: or a result sent under an id the request already used, refused before
     #: anything is sent, as prism-ts refuses it.
     DUPLICATE_TOOL_CALL_ID = "duplicate_tool_call_id"
+    #: A tool call's arguments hold an integer no float holds exactly, where the
+    #: wire or the tool would be handed a changed number.
+    UNSAFE_INTEGER = "unsafe_integer"
     #: A tool result naming a call of the request under another call's id,
     #: refused before anything is sent, as prism-ts refuses it.
     UNRESOLVED_TOOL_RESULT = "unresolved_tool_result"
@@ -258,6 +261,14 @@ class PrismError(Exception):
         return cls(
             ErrorCode.INVALID_TOOL_OUTPUT,
             "Prism: tool output holds INF or NAN, which JSON cannot send.",
+        )
+
+    @classmethod
+    def unsafe_integer(cls, tool_name: str) -> PrismError:
+        return cls(
+            ErrorCode.UNSAFE_INTEGER,
+            f"The arguments of the tool call {tool_name} hold an integer that cannot be carried"
+            " exactly here; the call is refused rather than handed on with a changed number.",
         )
 
     @classmethod

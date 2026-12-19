@@ -25,7 +25,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from prism import canonical
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
@@ -253,6 +252,15 @@ def _map_image(image: Image) -> dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": data_uri(image, "OpenAI", "image")}}
 
 
+def _arguments_text(call: ToolCall) -> str:
+    """The arguments text sent, once they are read as usable.
+
+    :raises PrismError: ``malformed_tool_call_arguments``
+    """
+    call.readable_arguments()
+    return call.replayable_arguments_text()
+
+
 def _map_assistant_message(message: AssistantMessage) -> dict[str, Any]:
     """``Payload::compact``: an empty content or an empty tool list is left out."""
     tool_calls = [
@@ -261,11 +269,10 @@ def _map_assistant_message(message: AssistantMessage) -> dict[str, Any]:
             "type": "function",
             "function": {
                 "name": call.name,
-                # A JSON STRING, re-encoded from the decoded arguments as the
-                # reference's argumentsAsJson() does. Decoding here is also the
-                # refusal: arguments that are not a JSON object fail at mapping,
-                # before anything is sent.
-                "arguments": canonical.encode(call.decoded_arguments() or {}),
+                # A JSON STRING, sent as the model wrote it, every number as
+                # written. Reading it is also the refusal: arguments that are
+                # not a JSON object fail at mapping, before anything is sent.
+                "arguments": _arguments_text(call),
             },
         }
         for call in message.tool_calls

@@ -198,6 +198,13 @@ class AnthropicStreamMapper:
             return TextDeltaEvent(delta=text, message_id=self._message_id)
 
         if _str(delta.get("type")) == "input_json_delta":
+            index = _int(payload.get("index"))
+            if any(
+                at != index and _is_call_block(other.type) for at, other in self._blocks.items()
+            ):
+                # Arguments arriving while another call is open cannot be told
+                # to belong to the one they name rather than to both.
+                raise PrismError.malformed_tool_call_arguments(block.name)
             block.text = ToolCall.append_argument_fragment(block.text, delta.get("partial_json"))
 
         return None
@@ -306,13 +313,18 @@ def _arguments_of(block: _Block) -> str:
     if block.text == "":
         return canonical.encode(opening)
     try:
-        streamed = arguments_key(ToolCall("", block.name, block.text).decoded_arguments())
+        streamed = arguments_key(ToolCall("", block.name, block.text).readable_arguments())
         same = streamed == arguments_key(opening)
     except (PrismError, TypeError, ValueError):
         same = False
     if not same:
         raise PrismError.malformed_tool_call_arguments(block.name)
     return block.text
+
+
+def _is_call_block(kind: str) -> bool:
+    """A call block: ``tool_use``, or a provider's own ``*_tool_use``."""
+    return kind == "tool_use" or kind.endswith("_tool_use")
 
 
 def _str(value: Any) -> str:

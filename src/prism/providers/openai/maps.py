@@ -221,7 +221,7 @@ def _refuse_unreadable_stored(message: AssistantMessage) -> None:
     """
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
-        refuse_ambiguous_stored_content(replayable_items(replay))
+        refuse_ambiguous_stored_content(replayable_items(replay, provider_run=True))
 
 
 def _map_assistant_message(
@@ -233,7 +233,7 @@ def _map_assistant_message(
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
         # Checked before pairing, by _refuse_unreadable_stored.
-        stored = replayable_items(replay)
+        stored = replayable_items(replay, provider_run=True)
         apply_stored_ids(stored, wire_ids)
         # The same replay every other path sends for unusable arguments; then
         # each call no stored item holds, after them.
@@ -300,7 +300,9 @@ def _function_call(call: ToolCall) -> dict[str, Any]:
         "name": call.name,
         # A JSON STRING, not an object: the arguments are double-encoded on
         # this API. Missing that produces a request OpenAI accepts and misreads.
-        "arguments": canonical.encode(call.decoded_arguments() or {}),
+        # Sent as the model wrote them, every number as written, once read as
+        # usable.
+        "arguments": (call.readable_arguments(), call.replayable_arguments_text())[1],
     }
 
 

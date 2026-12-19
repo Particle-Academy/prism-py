@@ -8,6 +8,7 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, InvalidOperation
 from typing import Any, TypeVar
 
 from prism import canonical
@@ -25,6 +26,19 @@ _MAX_ARGUMENT_DEPTH = 500
 _UNUSABLE_ARGUMENTS_RECORD = "]"
 
 _T = TypeVar("_T")
+
+#: The largest magnitude up to which a float holds every integer exactly.
+_EXACT_INTEGER_LIMIT = 2**53
+
+
+class _Derived:
+    """The default of ``provider_item_id``: read from the call's ids."""
+
+    def __repr__(self) -> str:
+        return "<derived>"
+
+
+_DERIVED: Any = _Derived()
 
 _INTEGER_KEY = re.compile(r"0|-?[1-9][0-9]*", re.ASCII)
 
@@ -54,11 +68,24 @@ class ToolCall:
     reasoning_id: str | None = None
     reasoning_summary: list[Any] | None = field(default=None)
     #: On OpenAI Responses, the item id the provider gave the call, or None.
-    #: ``id`` is that item id when there is one, else the call id.
-    provider_item_id: str | None = None
+    #: ``id`` is that item id when there is one, else the call id. Left out,
+    #: it is read from the ids: the call's id when it is not its result id.
+    provider_item_id: str | None = _DERIVED
+
+    def __post_init__(self) -> None:
+        if self.provider_item_id is _DERIVED:
+            self.provider_item_id = (
+                self.id
+                if _is_id(self.id) and _is_id(self.result_id) and self.id != self.result_id
+                else None
+            )
 
     def decoded_arguments(self) -> dict[str, Any]:
         """The arguments as a mapping, decoding the string form if needed.
+
+        These are the arguments a tool runs on, so they never carry a changed
+        number: text holding a number spelled as a float that stands for an
+        integer past 2^53 no float holds exactly is refused.
 
         Usable arguments are a JSON object, or empty text, which is no
         arguments and reads as ``{}``. Anything else is refused, never read as
@@ -70,13 +97,34 @@ class ToolCall:
         :raises PrismError: with code ``malformed_tool_call_arguments`` when the
             arguments cannot be decoded or are not named values. Failing here,
             at mapping time, is the point: the alternative is a malformed
-            function call reaching the provider.
+            function call reaching the provider. With code ``unsafe_integer``
+            when usable arguments hold such an integer.
         """
+        inexact: list[str] = []
+        decoded = self._read(inexact)
+        if inexact:
+            raise PrismError.unsafe_integer(self.name)
+        return decoded
+
+    def readable_arguments(self) -> dict[str, Any]:
+        """The arguments as a mapping, each number as a float reads it.
+
+        For comparing and classifying a call, never for running it: refused
+        exactly as :meth:`decoded_arguments` refuses, except that a number no
+        float holds exactly is read as the nearest float.
+
+        :raises PrismError: ``malformed_tool_call_arguments``
+        """
+        return self._read(None)
+
+    def _read(self, inexact: list[str] | None) -> dict[str, Any]:
         if isinstance(self.arguments, str) and self.arguments == "":
             return {}
 
         decoded: Any = (
-            self._decode(self.arguments) if isinstance(self.arguments, str) else self.arguments
+            self._decode(self.arguments, inexact)
+            if isinstance(self.arguments, str)
+            else self.arguments
         )
 
         # Integer-like keys are refused because the reference binds them to a
@@ -98,7 +146,8 @@ class ToolCall:
         Text and a map are kept as given. No value, or null, is held as the
         text ``null``; any other value as a one-item list. Neither is an
         object, so each is refused whatever the value was: no arguments, ``0``
-        and ``False`` must not turn into "no arguments" on the way in.
+        and ``False`` must not turn into "no arguments" on the way in. The one
+        reading of a provider's value, and of a stored record's.
         """
         if isinstance(value, (str, dict)):
             return value
@@ -126,13 +175,14 @@ class ToolCall:
     def replayable_arguments_text(self) -> str:
         """The arguments as text for a provider field that carries them as written.
 
-        The original text when it is valid JSON naming values, otherwise the
-        same value encoded, and ``{}`` for no arguments or unusable ones.
+        The original text, byte for byte, when it is valid JSON naming values,
+        every number as written; otherwise the same value encoded, and ``{}``
+        for no arguments or unusable ones.
         """
         if (
             isinstance(self.arguments, str)
             and not self.has_malformed_arguments()
-            and self.decoded_arguments()
+            and self.readable_arguments()
         ):
             try:
                 json.loads(self.arguments)
@@ -141,12 +191,12 @@ class ToolCall:
             else:
                 return self.arguments
 
-        return canonical.encode(self.without_malformed_arguments().decoded_arguments())
+        return canonical.encode(self.without_malformed_arguments().readable_arguments())
 
     def has_malformed_arguments(self) -> bool:
         """Whether :meth:`decoded_arguments` would refuse these arguments."""
         try:
-            self.decoded_arguments()
+            self.readable_arguments()
         except PrismError as error:
             if error.code == ErrorCode.MALFORMED_TOOL_CALL_ARGUMENTS:
                 return True
@@ -161,9 +211,9 @@ class ToolCall:
 
         return replace(self, arguments={})
 
-    def _decode(self, text: str) -> Any:
+    def _decode(self, text: str, inexact: list[str] | None = None) -> Any:
         try:
-            return _independent_of_caller_stack(lambda: _loads(text))
+            return _independent_of_caller_stack(lambda: _loads(text, inexact))
         except (ValueError, RuntimeError) as exc:
             # RuntimeError covers RecursionError, and a thread that could not start.
             raise PrismError.malformed_tool_call_arguments(self.name) from exc
@@ -185,41 +235,79 @@ class ToolCall:
             "result_id": self.result_id,
             "reasoning_id": self.reasoning_id,
             "reasoning_summary": self.reasoning_summary,
-            # Only when there is one: a record without it reads back as None.
-            **(
-                {"provider_item_id": self.provider_item_id}
-                if self.provider_item_id is not None
-                else {}
-            ),
+            # Always stated, null when the call has none.
+            "provider_item_id": self.provider_item_id,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ToolCall:
-        # A record marked unusable stays unusable, whatever arguments it carries.
+        # A record marked unusable stays unusable, whatever arguments it carries;
+        # absent arguments, null and any value but text or a map are unusable.
         malformed = data.get("arguments_malformed") is True
+        given = data.get("provider_item_id", _DERIVED)
 
         return cls(
             id=data["id"],
             name=data["name"],
-            arguments=_UNUSABLE_ARGUMENTS_RECORD if malformed else data["arguments"],
+            arguments=_UNUSABLE_ARGUMENTS_RECORD
+            if malformed
+            else cls.storable_arguments(data.get("arguments")),
             result_id=data.get("result_id"),
             reasoning_id=data.get("reasoning_id"),
             reasoning_summary=data.get("reasoning_summary"),
-            provider_item_id=data.get("provider_item_id"),
+            # A record written before the field existed reads it from its ids.
+            provider_item_id=given if given is _DERIVED or _is_id(given) else None,
         )
 
 
-def _loads(text: str) -> Any:
+def _loads(text: str, inexact: list[str] | None = None) -> Any:
+    """Decode ``text``; each float literal no float holds as the integer it
+    stands for is added to ``inexact`` when it is given."""
+
+    def parse_float(literal: str) -> float:
+        value = float(literal)
+        if inexact is not None and _stands_for_an_integer_no_float_holds(literal, value):
+            inexact.append(literal)
+        return value
+
     try:
-        return json.loads(text, parse_constant=_refuse_constant)
+        return json.loads(text, parse_constant=_refuse_constant, parse_float=parse_float)
     except ValueError:
         # Some providers (DeepSeek when streaming, notably) emit raw control
         # characters inside string values, which RFC 8259 requires to be
         # escaped. Escape them in place — stripping them would corrupt
         # intentional newlines and tabs — and decode again.
+        if inexact is not None:
+            inexact.clear()
         return json.loads(
-            _escape_control_characters_in_strings(text), parse_constant=_refuse_constant
+            _escape_control_characters_in_strings(text),
+            parse_constant=_refuse_constant,
+            parse_float=parse_float,
         )
+
+
+def _stands_for_an_integer_no_float_holds(literal: str, value: float) -> bool:
+    """Whether a float literal is an integer past 2^53 that its float is not.
+
+    A float of magnitude below 2^53 is never the nearest float of a larger
+    number, and one that is not finite leaves the arguments unusable anyway.
+    """
+    if not math.isfinite(value) or abs(value) < _EXACT_INTEGER_LIMIT:
+        return False
+    try:
+        exact = Decimal(literal)
+    except InvalidOperation:
+        return False
+    _sign, digits, exponent = exact.as_tuple()
+    if not isinstance(exponent, int):
+        return False
+    if exponent < 0 and any(digits[exponent:]):
+        return False  # A fraction: not an integer at all.
+    return abs(exact) > _EXACT_INTEGER_LIMIT and Decimal(value) != exact
+
+
+def _is_id(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
 
 
 def _independent_of_caller_stack(work: Callable[[], _T]) -> _T:
