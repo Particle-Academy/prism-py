@@ -19,6 +19,7 @@ from tests.replay_wire import ROUTES, send
 
 from prism import canonical
 from prism.errors import PrismError
+from prism.schema import NumberSchema, ObjectSchema, StringSchema
 from prism.value_objects.messages import UserMessage
 
 
@@ -67,3 +68,57 @@ def test_a_user_attribute_value_that_is_not_plain_data_sends_nothing(route: str)
     outcome = send(route, [UserMessage("hi", [], {"meta": _ItemsDiffer(x=1)})])
     assert outcome.refused == "canonical_json_unencodable", outcome.body
     assert outcome.requests == 0
+
+
+class _SelfWriting:
+    """A caller's own class that writes itself."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"role": "assistant"}
+
+
+def test_a_callers_object_that_writes_itself_is_refused() -> None:
+    with pytest.raises(PrismError) as raised:
+        canonical.encode({"v": _SelfWriting()})
+    assert raised.value.code == "canonical_json_unencodable"
+
+
+class _OddSchema(StringSchema):
+    """One of the package's own types whose to_dict returns something that is not a plain dict."""
+
+    def __init__(self, written: Any) -> None:
+        super().__init__("s", "d")
+        object.__setattr__(self, "_written", written)
+
+    def to_dict(self) -> Any:
+        if isinstance(self._written, Exception):
+            raise self._written
+        return self._written
+
+
+@pytest.mark.parametrize(
+    "written",
+    [OrderedDict(type="string"), [1], "text", RuntimeError("boom"), {"k": object()}, {1: "x"}],
+    ids=["ordered dict", "list", "string", "raises", "unwritable value", "integer key"],
+)
+def test_an_own_type_whose_to_dict_is_not_plain_data_is_refused(written: Any) -> None:
+    with pytest.raises(PrismError) as raised:
+        canonical.encode({"v": _OddSchema(written)})
+    assert raised.value.code == "canonical_json_unencodable"
+
+
+def test_an_own_type_whose_to_dict_returns_itself_is_refused() -> None:
+    schema = _OddSchema(None)
+    object.__setattr__(schema, "_written", schema)
+    with pytest.raises(PrismError) as raised:
+        canonical.encode({"v": schema})
+    assert raised.value.code == "canonical_json_unencodable"
+
+
+def test_an_own_type_encodes_to_the_bytes_of_its_plain_dict() -> None:
+    schema = ObjectSchema("o", "d", [StringSchema("s", "d"), NumberSchema("n", "d")], ["s"])
+    assert canonical.encode({"v": schema}) == canonical.encode({"v": schema.to_dict()})
+    assert (
+        canonical.encode({"v": StringSchema("s", "d")})
+        == '{"v":' + canonical.encode(StringSchema("s", "d").to_dict()) + "}"
+    )
