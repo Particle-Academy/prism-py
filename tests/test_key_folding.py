@@ -77,6 +77,10 @@ ATTRIBUTE_KEYS: list[tuple[str, str]] = [
     ("long s upper case", "TOOL_CALL" + LONG_S),
     ("fullwidth", _fullwidth("Role")),
     ("fullwidth with dotless i", _fullwidth("call_") + DOTLESS_I + "d"),
+    # Compatibility forms of a capital letter with no lower-case mapping of
+    # their own: only NFKC before case folding brings them to the key.
+    ("script capital r", "\u211Bole"),
+    ("modifier capital r", "\u1D3Fole"),
 ]
 
 
@@ -117,6 +121,8 @@ STRUCTURAL_KEYS: list[tuple[str, str]] = [
     ("fullwidth", _fullwidth("type")),
     ("fullwidth with capital i with dot", _fullwidth("CALL_") + CAPITAL_I_DOT + "D"),
     ("fullwidth upper case", _fullwidth("ROLE")),
+    ("modifier capital i", "\u1D35d"),
+    ("script capital i", "\u2110NPUT"),
 ]
 
 #: Two keys of one block or item that fold alike.

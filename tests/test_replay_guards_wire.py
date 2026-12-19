@@ -729,6 +729,41 @@ def test_anthropic_legitimate_stored_replay_goes_out_unchanged() -> None:
     assert assistant["content"] == blocks
 
 
+class _TypeReadsThinking(dict):  # type: ignore[type-arg]
+    """A mapping whose ``get("type")`` answers differently from its items."""
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return "thinking" if key == "type" else super().get(key, default)
+
+
+class _HidesAKey(dict):  # type: ignore[type-arg]
+    """A mapping whose iteration leaves out one of the keys its items hold."""
+
+    def __iter__(self) -> Any:
+        return iter([key for key in super().keys() if key != "ROLE"])
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _TypeReadsThinking({"type": "tool_use", "id": "toolu_9", "name": "f", "input": {"x": 1}}),
+        _HidesAKey({"type": "thinking", "thinking": "t", "signature": "s", "ROLE": "user"}),
+    ],
+    ids=["type read differently", "a key left out of iteration"],
+)
+def test_anthropic_thinking_blocks_are_checked_as_they_would_be_sent(block: Any) -> None:
+    stored = {"thinking_blocks": [block]}
+    messages = _turn([_call("toolu_1")], [_result("toolu_1")], stored)
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
+
+
+@pytest.mark.parametrize("key", [float("nan"), float("inf")], ids=["nan", "infinity"])
+def test_anthropic_a_stored_block_key_that_cannot_be_written_is_refused(key: float) -> None:
+    block = {"type": "text", "text": "t", key: "x"}
+    messages = _turn([_call("toolu_1")], [_result("toolu_1")], {"content_blocks": [block]})
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
+
+
 def test_anthropic_thinking_blocks_with_a_signature_go_out_unchanged() -> None:
     thinking = [
         {"type": "thinking", "thinking": "t", "signature": "s"},
