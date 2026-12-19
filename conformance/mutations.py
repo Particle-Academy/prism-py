@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from prism import canonical as canonical_module
 from prism.enums import ToolChoice
 from prism.providers.anthropic import request_body as anthropic_request_body_module
 from prism.providers.anthropic import response as anthropic_response_module
@@ -204,12 +205,29 @@ def _keep_empty_tools(original: Callable[[Any], list[Any]]) -> Callable[[Any], l
     return build_tools
 
 
+def _plain_kept_tools(original: Callable[[Any], str]) -> Callable[[Any], str]:
+    """The encoder, handed the kept list as the plain list it holds.
+
+    The hazard is the decision above; the encoder accepts plain data only, so
+    the surviving ``tools`` value is passed on as a plain list, as a port
+    making that decision would send it.
+    """
+
+    def encode(value: Any) -> str:
+        if type(value) is dict and type(value.get("tools")) is _TruthyWhenEmpty:
+            value = {**value, "tools": list(value["tools"])}
+        return original(value)
+
+    return encode
+
+
 def _install_keep_empty_tools() -> Callable[[], None]:
     # Both native request builders are now driven by the shared corpus. Patch
     # their real decision points, retaining the probe's provider-neutral scope.
     undos = [
         _wrapping_installer(request_body_module, "build_tools", _keep_empty_tools)(),
         _wrapping_installer(anthropic_request_body_module, "map_tools", _keep_empty_tools)(),
+        _wrapping_installer(canonical_module, "encode", _plain_kept_tools)(),
     ]
 
     def undo() -> None:
