@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict, namedtuple
+from enum import Enum
 from itertools import count
 from types import MappingProxyType
 from typing import Any, ClassVar
@@ -252,3 +253,71 @@ def test_two_keys_holding_the_same_text_are_refused() -> None:
     with pytest.raises(PrismError) as raised:
         canonical.encode({"v": {_Key("a"): 1, "a": 2}})
     assert raised.value.code == "canonical_json_unencodable"
+
+
+class _Colour(Enum):
+    RED = 1
+
+
+def _unusable_arguments() -> list[tuple[str, Any]]:
+    return [
+        ("a pure enum", {"q": _Colour.RED}),
+        ("an object", {"q": object()}),
+        ("one of the package's own values", {"q": StringSchema("s", "d")}),
+        ("unparseable text", '{"q": '),
+    ]
+
+
+def _sent_arguments(body: dict[str, Any] | None) -> list[Any]:
+    """What the request carries as call_1's arguments, wherever the route puts them."""
+    found: list[Any] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("id") == "call_1" and node.get("type") == "tool_use":
+                found.append(node.get("input"))
+            if node.get("call_id") == "call_1" and node.get("type") == "function_call":
+                found.append(node.get("arguments"))
+            if node.get("id") == "call_1" and isinstance(node.get("function"), dict):
+                found.append(node["function"].get("arguments"))
+            for item in node.values():
+                walk(item)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(body)
+    return found
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    ("label", "arguments"), _unusable_arguments(), ids=[label for label, _ in _unusable_arguments()]
+)
+def test_unusable_tool_call_arguments_are_refused_while_no_result_answers_the_call(
+    route: str, label: str, arguments: Any
+) -> None:
+    outcome = send(
+        route, [UserMessage("hi"), AssistantMessage("", [ToolCall("call_1", "probe", arguments)])]
+    )
+    assert outcome.refused == "malformed_tool_call_arguments", (label, outcome.body)
+    assert outcome.requests == 0
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    ("label", "arguments"), _unusable_arguments(), ids=[label for label, _ in _unusable_arguments()]
+)
+def test_unusable_tool_call_arguments_are_sent_as_no_arguments_once_a_result_answers_the_call(
+    route: str, label: str, arguments: Any
+) -> None:
+    outcome = send(
+        route,
+        [
+            UserMessage("hi"),
+            AssistantMessage("", [ToolCall("call_1", "probe", arguments)]),
+            ToolResultMessage([ToolResult("call_1", "probe", {}, "ok")]),
+        ],
+    )
+    assert outcome.refused is None, (label, outcome.refused)
+    assert _sent_arguments(outcome.body) in ([{}], ["{}"]), (label, outcome.body)
