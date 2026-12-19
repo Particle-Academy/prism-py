@@ -176,7 +176,7 @@ def wire_key(key: Any) -> str:
     if isinstance(key, str):
         return plain_key(key)
     try:
-        written: str = next(iter(json.loads(json.dumps({key: 0}))))
+        written: str = next(iter(json.loads(json.dumps({key: 0}, allow_nan=False))))
         return written
     except (TypeError, ValueError) as error:
         raise PrismError.unreplayable_stored_content() from error

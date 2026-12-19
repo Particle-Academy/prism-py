@@ -315,13 +315,15 @@ def _append_assistant(
         # Replayed as stored, so only what may be there: thinking and
         # redacted_thinking blocks. Anything else would reach the provider
         # without any check.
-        if not all(
-            isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking")
-            for block in thinking_blocks
-        ):
+        # Checked and sent as one plain copy each, so the checks read what the
+        # encoder writes.
+        if not all(isinstance(block, dict) for block in thinking_blocks):
             raise PrismError.unreplayable_stored_content()
-        refuse_ambiguous_stored_content(thinking_blocks)
-        content.extend(thinking_blocks)
+        copied = [dict(block.items()) for block in thinking_blocks]
+        if not all(block.get("type") in ("thinking", "redacted_thinking") for block in copied):
+            raise PrismError.unreplayable_stored_content()
+        refuse_ambiguous_stored_content(copied)
+        content.extend(copied)
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 
