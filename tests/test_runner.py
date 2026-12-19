@@ -74,7 +74,7 @@ def test_stream_trace_json_survives_ascii_stdout() -> None:
         # 0.1.25..0.1.52 add or change security-corpus rows, value-object-roundtrip
         # rows and probe declarations; anthropic-text-stream is unchanged.
         # 0.1.45..0.1.52 change only harness-plans and harness-thread-rows and
-        # add harness-approval-pairing, all security-corpus (G-387).
+        # add harness-approval-pairing, all security-corpus.
         "0.1.25": 21,
         "0.1.26": 21,
         "0.1.27": 21,
