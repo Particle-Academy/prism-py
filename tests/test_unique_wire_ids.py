@@ -1024,13 +1024,81 @@ def _core_messages(
     return built
 
 
-class _UnreadableCoreRow(AssertionError):
+_CORE_PROVIDERS = ("openai-responses", "openai-chat", "mistral", "anthropic")
+
+
+class _UnreadableCoreRowError(AssertionError):
     """A core vector row this runner cannot read: the run fails rather than passing it unread."""
 
 
 def _read_core_row(row: Any) -> dict[str, Any]:
     """Reads one core vector row, failing the run on a row this runner cannot read."""
-    return row  # type: ignore[no-any-return]
+    ident = row.get("id") if type(row) is dict and type(row.get("id")) is str else "?"
+
+    def unreadable(why: str) -> AssertionError:
+        return _UnreadableCoreRowError(f"Unreadable core vector row {ident}: {why}")
+
+    def only_keys(value: dict[str, Any], allowed: tuple[str, ...], where: str) -> None:
+        extra = [key for key in value if key not in allowed]
+        if extra:
+            raise unreadable(
+                f"{where} carries {', '.join(map(str, extra))}, which this runner does not read"
+            )
+
+    def a_list(value: Any, where: str) -> list[Any]:
+        if type(value) is not list:
+            raise unreadable(f"{where} is not a list")
+        return value
+
+    if type(row) is not dict:
+        raise unreadable("it is not an object")
+    only_keys(
+        row, ("id", "title", "provider", "provider_options", "messages", "expected"), "the row"
+    )
+    if type(row.get("id")) is not str or row["id"] == "" or type(row.get("title")) is not str:
+        raise unreadable("it has no id or title")
+    if row.get("provider") not in ROUTE or row["provider"] not in _CORE_PROVIDERS:
+        raise unreadable(f"provider {row.get('provider')!r} is not one this runner sends to")
+    if "provider_options" in row and type(row["provider_options"]) is not dict:
+        raise unreadable("provider_options is not an object")
+    message_keys = {
+        "user": ("role", "content"),
+        "assistant": ("role", "content", "tool_calls", "output_items", "content_blocks"),
+        "tool_results": ("role", "results"),
+    }
+    entry_keys = {
+        "tool_calls": ("id", "name", "arguments", "call_id", "reasoning_id", "provider_item_id"),
+        "results": ("id", "call_id", "name", "arguments", "content"),
+    }
+    for index, message in enumerate(a_list(row.get("messages"), "messages")):
+        if type(message) is not dict or message.get("role") not in message_keys:
+            raise unreadable(f"message {index} has no role this runner reads")
+        only_keys(message, message_keys[message["role"]], f"message {index}")
+        for key in ("tool_calls", "output_items", "content_blocks", "results"):
+            if key in message:
+                entries = a_list(message[key], f"message {index} {key}")
+                if key in entry_keys:
+                    for at, entry in enumerate(entries):
+                        if type(entry) is not dict:
+                            raise unreadable(f"message {index} {key} {at} is not an object")
+                        only_keys(entry, entry_keys[key], f"message {index} {key} {at}")
+    expected = row.get("expected")
+    if type(expected) is not dict:
+        raise unreadable("expected is not an object")
+    body = "items" if row["provider"] == "openai-responses" else "messages"
+    only_keys(expected, (body, "refused"), "expected")
+    columns = [key for key in (body, "refused") if key in expected]
+    if len(columns) != 1:
+        raise unreadable(
+            f"expected names {'neither' if not columns else 'both'} {body} and refused"
+        )
+    if "refused" in expected and (
+        type(expected["refused"]) is not str or expected["refused"] == ""
+    ):
+        raise unreadable("expected.refused is not a code")
+    if body in expected:
+        a_list(expected[body], f"expected.{body}")
+    return row
 
 
 def _run_core_row(recorder: Recorder, row: Any, literal: Any) -> None:
@@ -1164,7 +1232,7 @@ _UNREADABLE = [
 def test_a_core_vector_row_the_runner_cannot_read_fails_the_run(
     recorder: Recorder, row: dict[str, Any]
 ) -> None:
-    with pytest.raises(_UnreadableCoreRow, match="^Unreadable core vector row"):
+    with pytest.raises(_UnreadableCoreRowError, match=r"^Unreadable core vector row"):
         _run_core_row(recorder, row, row)
 
 
