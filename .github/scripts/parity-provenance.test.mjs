@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,7 +12,7 @@ const merged = { status: 'ahead', base_commit: { sha }, merge_base_commit: { sha
 const unmerged = { status: 'behind', base_commit: { sha }, merge_base_commit: { sha } };
 const branch = [{ name: 'reviewed-change', commit: { sha } }];
 
-function execute(t, scenario, release = false) {
+function execute(t, scenario, release = false, event = 'pull_request') {
   const root = mkdtempSync(join(tmpdir(), 'prism-parity-provenance-'));
   t.after(() => { assert(root.startsWith(join(tmpdir(), 'prism-parity-provenance-'))); rmSync(root, { recursive: true, force: true }); });
   const scripts = join(root, '.github/scripts'), output = join(root, 'output'), mock = join(root, 'mock.mjs');
@@ -32,7 +32,7 @@ cp.execFileSync = (file, args) => {
 };
 syncBuiltinESMExports();
 `);
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(mock).href, join(scripts, 'parity-pin.mjs'), ...(release ? ['--release'] : [])], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: output, NODE_OPTIONS: '', NODE_PATH: '' }, encoding: 'utf8', timeout: 10_000 });
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(mock).href, join(scripts, 'parity-pin.mjs'), ...(release ? ['--release'] : [])], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: event, NODE_OPTIONS: '', NODE_PATH: '' }, encoding: 'utf8', timeout: 10_000 });
   assert.doesNotMatch(result.stderr, /synthetic-api-secret/);
   return { ...result, output };
 }
@@ -63,6 +63,21 @@ for (const [name, scenario] of Object.entries({
   });
 }
 
+for (const event of ['push', 'schedule', 'workflow_dispatch', '', 'pull_request_target']) {
+  test('outside a pull request (' + (event || 'no event') + ') an unmerged branch head is refused before output', (t) => {
+    const result = execute(t, { branches: branch, comparison: unmerged }, false, event);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(existsSync(result.output), false);
+  });
+
+  test('outside a pull request (' + (event || 'no event') + ') a merged pin is accepted', (t) => {
+    const result = execute(t, { branches: [], comparison: merged }, false, event);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(result.output, 'utf8'), 'sha=' + sha + '\n');
+  });
+}
+
 test('release refuses even an owned branch head until it is merged', (t) => {
   const result = execute(t, { branches: branch, comparison: unmerged }, true);
   assert.equal(result.status, 1);
@@ -78,16 +93,78 @@ test('release still accepts a merged pin', (t) => {
 
 test('canonical execution jobs have no dependency cache and every pin read is authenticated', () => {
   let checked = 0;
-  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift']) {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests']) {
     const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
     for (const job of text.split(/^ {2}(?=[a-zA-Z0-9_-]+:\s*$)/m)) {
       if (!job.includes('repository: Particle-Academy/prism-parity')) continue;
       checked++;
       assert.doesNotMatch(job, /^\s+cache:|uses: actions\/cache@/m, name);
-      if (name !== 'parity-drift') assert.match(job, /id: parity\n {8}env:\n {10}GH_TOKEN: \$\{\{ github.token \}\}/, name);
+      assert.match(job, /id: parity\n {8}env:\n {10}GH_TOKEN: \$\{\{ github.token \}\}/, name);
     }
   }
-  assert.equal(checked, 5);
+  assert.equal(checked, 4);
+});
+
+test('prism-parity is only ever checked out at the pinned revision', () => {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift', 'publish']) {
+    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    for (const step of text.split(/^ {6}- /m)) {
+      if (!step.includes('repository: Particle-Academy/prism-parity')) continue;
+      assert.match(step, /^ {10}ref: \$\{\{ steps\.parity\.outputs\.sha \}\}$/m, name);
+    }
+  }
+});
+
+test('the drift job against main is report-only and runs nothing from prism-parity', () => {
+  const text = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
+  const drift = text.slice(text.indexOf('\n  drift:\n'));
+  assert(drift.length > 20, 'parity-drift.yml has a drift job');
+  assert.match(drift, /^ {4}continue-on-error: true$/m);
+  assert.doesNotMatch(drift, /repository: Particle-Academy\/prism-parity/);
+  assert.doesNotMatch(drift, /^\s+(?:run: )?(?:npm|npx|node)\b/m);
+  assert.doesNotMatch(drift, /exit [1-9]/);
+});
+
+test('no checkout in a job that runs parity code, or in publish, leaves the job token behind', () => {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift', 'publish']) {
+    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+    const steps = text.split(/^ {6}- /m).filter(step => /^(?:name: [^\n]*\n {8})?uses: actions\/checkout@/.test(step));
+    assert(steps.length > 0, name);
+    for (const step of steps) assert.match(step, /^ {10}persist-credentials: false$/m, name + ': ' + step.split('\n')[0]);
+  }
+});
+
+test('once prism-parity is on disk in a scheduled or dispatched job, only node runs a checked-in script', () => {
+  // Every step after the checkout must be one of these, whole: no package
+  // manager, no interpreter module, no cache, no token, no other action.
+  const allowed = [
+    /^uses: actions\/setup-node@v\d+\n {8}with:\n {10}node-version: "\d+"\n\s*$/,
+    /^(?:name: [^\n]+\n {8})?(?:if: [^\n]+\n {8})?run: node \.parity\/tools\/[\w.-]+\.mjs(?: --[a-z-]+)*\n\s*$/,
+  ];
+  const directory = new URL('../workflows/', import.meta.url);
+  let checked = 0;
+  for (const name of readdirSync(directory).filter(file => file.endsWith('.yml'))) {
+    const text = readFileSync(new URL(name, directory), 'utf8');
+    const on = text.slice(text.indexOf('\non:\n'), text.indexOf('\njobs:\n'));
+    if (!/^ {2}(?:schedule|workflow_dispatch):/m.test(on)) continue;
+    for (const job of text.split(/^ {2}(?=[a-zA-Z0-9_-]+:\s*$)/m)) {
+      const steps = job.split(/^ {6}- /m).slice(1);
+      const checkout = steps.findIndex(step => step.includes('repository: Particle-Academy/prism-parity'));
+      if (checkout < 0) continue;
+      checked++;
+      for (const step of steps.slice(checkout + 1)) {
+        const body = step.replace(/^ {6}#[^\n]*\n/gm, '');
+        assert(allowed.some(form => form.test(body)), name + ': ' + step.split('\n')[0]);
+      }
+    }
+  }
+  assert.equal(checked, 1);
+});
+
+test('the drift job reads with contents: read only', () => {
+  const text = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
+  const drift = text.slice(text.indexOf('\n  drift:\n'));
+  assert.match(drift, /^ {4}permissions:\n {6}contents: read\n\n/m);
 });
 
 
