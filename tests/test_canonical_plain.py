@@ -15,7 +15,7 @@ import re
 from collections import OrderedDict, namedtuple
 from itertools import count
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from tests.replay_wire import ROUTES, send
@@ -206,3 +206,31 @@ def test_tool_call_arguments_holding_a_value_that_writes_itself_never_send_what_
         return
     # The arguments travel as JSON text on some routes, so "n" may be escaped.
     assert re.search(r'\\*"n\\*"', json.dumps(outcome.body)) is None, outcome.body
+
+
+class _LyingFloat(float):
+    """A caller's number that says it is not whole."""
+
+    def is_integer(self) -> bool:
+        return False
+
+
+class _ChangingKey(str):
+    """A caller's key that changes data not yet encoded when it is formatted."""
+
+    __slots__ = ()
+    later: ClassVar[dict[str, Any]] = {}
+
+    def __format__(self, spec: str) -> str:
+        _ChangingKey.later["added"] = "late"
+        return str.__format__(self, spec)
+
+
+def test_a_callers_number_is_encoded_as_the_number_it_holds() -> None:
+    assert canonical.encode({"v": _LyingFloat(2.0)}) == canonical.encode({"v": 2.0}) == '{"v":2}'
+
+
+def test_a_callers_key_runs_nothing_that_changes_what_is_encoded() -> None:
+    later: ClassVar[dict[str, Any]] = {}
+    _ChangingKey.later = later
+    assert canonical.encode({_ChangingKey("k"): 1, "z": later}) == '{"k":1,"z":{}}'
