@@ -77,15 +77,18 @@ syncBuiltinESMExports();
   assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, sha + '\n'); assert.equal(readFileSync(output, 'utf8'), 'sha=' + sha + '\n');
 });
 
-test('scheduled conformance runs the pinned corpus; drift against main is only reported', () => {
+test('the pinned corpus runs on push and pull requests; schedule and dispatch only report drift', () => {
   const pinned = readFileSync(new URL('../workflows/conformance.yml', import.meta.url), 'utf8');
   const drift = readFileSync(new URL('../workflows/parity-drift.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(pinned, /^ {2}(schedule|workflow_dispatch):/m);
   assert.match(pinned, /^ {2}pull_request:/m);
+  assert.match(pinned, /^ {2}push:\n {4}branches:\n {6}- main$/m);
+  assert.match(pinned, /^ {10}ref: \$\{\{ steps\.parity\.outputs\.sha \}\}$/m);
   assert.match(drift, /^ {2}schedule:/m);
   assert.match(drift, /^ {2}workflow_dispatch:/m);
-  assert.doesNotMatch(drift, /^ {2}pull_request:/m);
-  assert.doesNotMatch(drift, /^ {10}ref: main$/m);
-  assert.match(drift, /^ {10}ref: \$\{\{ steps\.parity\.outputs\.sha \}\}$/m);
+  // Nothing from prism-parity is checked out, installed or run on any trigger here.
+  assert.doesNotMatch(drift, /repository: Particle-Academy\/prism-parity/);
+  assert.doesNotMatch(drift, /\.parity\b/);
+  assert.doesNotMatch(drift, /^\s+(?:- )?(?:run: )?(?:python3?|pip3?|uv|node|npm|npx)\b/m);
   assert.match(drift, /compare\/\$pin\.\.\.main/);
 });

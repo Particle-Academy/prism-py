@@ -78,7 +78,7 @@ test('release still accepts a merged pin', (t) => {
 
 test('canonical execution jobs have no dependency cache and every pin read is authenticated', () => {
   let checked = 0;
-  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift']) {
+  for (const name of ['conformance', 'factcheck', 'static', 'tests']) {
     const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
     for (const job of text.split(/^ {2}(?=[a-zA-Z0-9_-]+:\s*$)/m)) {
       if (!job.includes('repository: Particle-Academy/prism-parity')) continue;
@@ -87,7 +87,7 @@ test('canonical execution jobs have no dependency cache and every pin read is au
       assert.match(job, /id: parity\n {8}env:\n {10}GH_TOKEN: \$\{\{ github.token \}\}/, name);
     }
   }
-  assert.equal(checked, 5);
+  assert.equal(checked, 4);
 });
 
 test('prism-parity is only ever checked out at the pinned revision', () => {
@@ -139,7 +139,7 @@ test('the scheduled jobs run no package manager once prism-parity is on disk', (
       }
     }
   }
-  assert.equal(scheduled, 2);
+  assert.equal(scheduled, 1);
 });
 
 test('the drift job reads with contents: read only', () => {
