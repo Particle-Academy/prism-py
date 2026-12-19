@@ -234,3 +234,21 @@ def test_a_callers_key_runs_nothing_that_changes_what_is_encoded() -> None:
     later: ClassVar[dict[str, Any]] = {}
     _ChangingKey.later = later
     assert canonical.encode({_ChangingKey("k"): 1, "z": later}) == '{"k":1,"z":{}}'
+
+
+class _Key(str):
+    """A caller's key that a dict holds apart from the plain key with its text."""
+
+    __slots__ = ()
+
+    def __hash__(self) -> int:
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+
+def test_two_keys_holding_the_same_text_are_refused() -> None:
+    with pytest.raises(PrismError) as raised:
+        canonical.encode({"v": {_Key("a"): 1, "a": 2}})
+    assert raised.value.code == "canonical_json_unencodable"
