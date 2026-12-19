@@ -45,11 +45,18 @@ def normalize(value: Any, path: str = "$") -> Any:
     Only the package's own value types (see :func:`_own_types`) encode through
     their ``to_dict()``, matched by exact type, so a caller's subclass is
     refused even when it overrides nothing; and only when ``to_dict()`` returns
-    a plain ``dict``, which is then encoded under these same rules.
+    a plain ``dict``, which is then encoded under these same rules. Each such
+    value is written once per call, so one that appears twice is encoded the
+    same both times.
 
     :raises PrismError: ``canonical_json_unencodable`` (also a ``TypeError``)
         for a value that is not plain JSON data.
     """
+    return _normalize(value, path, {})
+
+
+def _normalize(value: Any, path: str, written: dict[int, tuple[Any, Any]]) -> Any:
+    """:func:`normalize`, with what each of the package's own values wrote so far."""
     if value is None or isinstance(value, (str, bool, int)):
         # bool before int on purpose: bool is a subclass of int in Python and
         # must keep rendering as true/false.
@@ -67,27 +74,33 @@ def normalize(value: Any, path: str = "$") -> Any:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise PrismError.canonical_json_unencodable(path)
-            mapped[key] = normalize(item, f"{path}.{key}")
+            mapped[key] = _normalize(item, f"{path}.{key}", written)
         return mapped
 
     if type(value) is list or type(value) is tuple:
         items: list[Any] = []
         for index, item in enumerate(value):
-            items.append(normalize(item, f"{path}[{index}]"))
+            items.append(_normalize(item, f"{path}[{index}]", written))
         return items
 
     if isinstance(value, (dict, list, tuple, Mapping)):
         raise PrismError.canonical_json_unencodable(path)
 
     if type(value) in _own_types():
+        # Held with the value itself, so its id is not reused while this runs.
+        seen = written.get(id(value))
+        if seen is not None:
+            return seen[1]
         try:
-            written = value.to_dict()
+            data = value.to_dict()
         except Exception as error:  # any failure is a refusal, never a raw error
             raise PrismError.canonical_json_unencodable(path) from error
         # Exactly a plain dict, so never the object itself or another self-writing one.
-        if type(written) is not dict:
+        if type(data) is not dict:
             raise PrismError.canonical_json_unencodable(path)
-        return normalize(written, path)
+        result = _normalize(data, path, written)
+        written[id(value)] = (value, result)
+        return result
 
     raise PrismError.canonical_json_unencodable(path)
 
