@@ -59,13 +59,20 @@ def _normalize(value: Any, path: str, written: dict[int, tuple[Any, Any]]) -> An
     """:func:`normalize`, with what each of the package's own values wrote so far."""
     if value is None or isinstance(value, (str, bool, int)):
         # bool before int on purpose: bool is a subclass of int in Python and
-        # must keep rendering as true/false.
-        return value
+        # must keep rendering as true/false. A caller's subclass is read as the
+        # text or number it holds, through the base type, so none of its own
+        # methods run here.
+        if value is None or type(value) in (str, bool, int):
+            return value
+        if isinstance(value, str):
+            return str.__str__(value)
+        return int.__int__(value)
 
     if isinstance(value, float):
-        if math.isfinite(value) and value.is_integer():
-            return int(value)
-        return value
+        number = float.__float__(value)
+        if math.isfinite(number) and number.is_integer():
+            return int(number)
+        return number
 
     # Plain loops: before Python 3.12 a comprehension is a stack frame of its
     # own, which halves the nesting that can be encoded.
@@ -74,7 +81,11 @@ def _normalize(value: Any, path: str, written: dict[int, tuple[Any, Any]]) -> An
         for key, item in value.items():
             if not isinstance(key, str):
                 raise PrismError.canonical_json_unencodable(path)
-            mapped[key] = _normalize(item, f"{path}.{key}", written)
+            text = str.__str__(key)
+            if text in mapped:
+                # Two keys holding the same text could not both be read back.
+                raise PrismError.canonical_json_unencodable(path)
+            mapped[text] = _normalize(item, f"{path}.{text}", written)
         return mapped
 
     if type(value) is list or type(value) is tuple:
