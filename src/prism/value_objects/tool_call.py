@@ -279,7 +279,8 @@ def _can_be_sent_back(root: dict[str, Any]) -> bool:
     """Whether a decoded value survives the encode a follow-up request uses.
 
     In every language: no non-finite number, no key starting with NUL, no lone
-    surrogate, and no deeper than the limit. Walked a level at a time, so deep
+    surrogate, nothing but plain JSON data, and no deeper than the limit.
+    Walked a level at a time, so deep
     input cannot overflow the call stack, and only nested values are held.
     """
     level: list[Any] = [root]
@@ -302,7 +303,7 @@ def _can_be_sent_back(root: dict[str, Any]) -> bool:
                 items = value
 
             for item in items:
-                if isinstance(item, bool):
+                if item is None or isinstance(item, bool):
                     continue
                 if isinstance(item, (int, float)):
                     if not _is_finite_number(item):
@@ -310,10 +311,14 @@ def _can_be_sent_back(root: dict[str, Any]) -> bool:
                 elif isinstance(item, str):
                     if _has_lone_surrogate(item):
                         return False
-                elif isinstance(item, (list, dict)):
+                elif isinstance(item, (list, dict, tuple)):
                     if depth >= _MAX_ARGUMENT_DEPTH:
                         return False
                     following.append(item)
+                else:
+                    # Plain JSON data only: a value that writes itself could
+                    # write one thing when checked and another when sent.
+                    return False
 
         level = following
         depth += 1

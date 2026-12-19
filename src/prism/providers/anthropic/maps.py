@@ -10,7 +10,7 @@ from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.anthropic.replay import replay_content_blocks
-from prism.providers.message_guards import refuse_non_system_prompts
+from prism.providers.message_guards import plain_attributes, refuse_non_system_prompts
 from prism.providers.replay_guards import (
     is_well_formed_id,
     refuse_ambiguous_stored_content,
@@ -125,7 +125,7 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
                         *(_map_image(image) for image in message.images()),
                         *(_map_document(document) for document in message.documents()),
                     ],
-                    **message.additional_attributes,
+                    **plain_attributes(message.additional_attributes),
                 }
             )
         elif isinstance(message, AssistantMessage):
@@ -315,13 +315,15 @@ def _append_assistant(
         # Replayed as stored, so only what may be there: thinking and
         # redacted_thinking blocks. Anything else would reach the provider
         # without any check.
-        if not all(
-            isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking")
-            for block in thinking_blocks
-        ):
+        # Checked and sent as one plain copy each, so the checks read what the
+        # encoder writes.
+        if not all(isinstance(block, dict) for block in thinking_blocks):
             raise PrismError.unreplayable_stored_content()
-        refuse_ambiguous_stored_content(thinking_blocks)
-        content.extend(thinking_blocks)
+        copied = [dict(block.items()) for block in thinking_blocks]
+        if not all(block.get("type") in ("thinking", "redacted_thinking") for block in copied):
+            raise PrismError.unreplayable_stored_content()
+        refuse_ambiguous_stored_content(copied)
+        content.extend(copied)
     elif isinstance(thinking, str) and isinstance(signature, str):
         content.append({"type": "thinking", "thinking": thinking, "signature": signature})
 

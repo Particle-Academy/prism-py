@@ -15,6 +15,7 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
+from prism.providers.message_guards import plain_attributes
 from prism.providers.replay_guards import build_id_keyed_messages
 from prism.providers.support import data_uri
 from prism.tool import Tool
@@ -122,7 +123,7 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
             *(_map_image(image) for image in message.images()),
             *(_map_document(document) for document in message.documents()),
         ],
-        **message.additional_attributes,
+        **plain_attributes(message.additional_attributes),
     }
 
 

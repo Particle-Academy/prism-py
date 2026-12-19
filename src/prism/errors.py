@@ -59,6 +59,8 @@ class ErrorCode(str, Enum):
     INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
     #: Replayed stored provider content could be read as something other than what was checked.
     UNREPLAYABLE_STORED_CONTENT = "unreplayable_stored_content"
+    #: A request body held a value that is not plain JSON data.
+    CANONICAL_JSON_UNENCODABLE = "canonical_json_unencodable"
 
 
 class PrismError(Exception):
@@ -209,6 +211,15 @@ class PrismError(Exception):
         )
 
     @classmethod
+    def canonical_json_unencodable(cls, path: str) -> PrismError:
+        return CanonicalJsonUnencodableError(
+            ErrorCode.CANONICAL_JSON_UNENCODABLE,
+            f"Cannot canonically encode the value at {path}: it is not plain JSON data "
+            "(a dict, list or tuple subclass, a mapping that is not a dict, or an object "
+            "that cannot write itself), so it was not sent.",
+        )
+
+    @classmethod
     def unreplayable_stored_content(cls) -> PrismError:
         return cls(
             ErrorCode.UNREPLAYABLE_STORED_CONTENT,
@@ -217,3 +228,10 @@ class PrismError(Exception):
             "that is not one plain lower-case name, or a block or item that does not belong "
             "where it is), so it was not sent.",
         )
+
+
+class CanonicalJsonUnencodableError(PrismError, TypeError):
+    """A request body held a value that is not plain JSON data.
+
+    Also a :class:`TypeError`, as an unencodable value always was.
+    """
