@@ -41,8 +41,11 @@ def normalize(value: Any, path: str = "$") -> Any:
 
     Containers must be plain: exactly a ``dict``, ``list`` or ``tuple``. A
     subclass or another mapping could write data other than what the checks
-    before the encoder read, so it is refused. An object with a ``to_dict()``
-    is encoded from the plain data that returns.
+    before the encoder read, so it is refused, as is a key that is not text.
+    Only the package's own value types (see :func:`_own_types`) encode through
+    their ``to_dict()``, matched by exact type, so a caller's subclass is
+    refused even when it overrides nothing; and only when ``to_dict()`` returns
+    a plain ``dict``, which is then encoded under these same rules.
 
     :raises PrismError: ``canonical_json_unencodable`` (also a ``TypeError``)
         for a value that is not plain JSON data.
@@ -62,6 +65,8 @@ def normalize(value: Any, path: str = "$") -> Any:
     if type(value) is dict:
         mapped: dict[Any, Any] = {}
         for key, item in value.items():
+            if not isinstance(key, str):
+                raise PrismError.canonical_json_unencodable(path)
             mapped[key] = normalize(item, f"{path}.{key}")
         return mapped
 
@@ -74,14 +79,71 @@ def normalize(value: Any, path: str = "$") -> Any:
     if isinstance(value, (dict, list, tuple, Mapping)):
         raise PrismError.canonical_json_unencodable(path)
 
-    to_dict = getattr(value, "to_dict", None)
-    if callable(to_dict):
-        written = to_dict()
+    if type(value) in _own_types():
+        try:
+            written = value.to_dict()
+        except Exception as error:  # any failure is a refusal, never a raw error
+            raise PrismError.canonical_json_unencodable(path) from error
+        # Exactly a plain dict, so never the object itself or another self-writing one.
         if type(written) is not dict:
             raise PrismError.canonical_json_unencodable(path)
         return normalize(written, path)
 
     raise PrismError.canonical_json_unencodable(path)
+
+
+_OWN_TYPES: frozenset[type] | None = None
+
+
+def _own_types() -> frozenset[type]:
+    """The package's own value types that encode through their ``to_dict()``.
+
+    An explicit list of exact types, every one named: an object from anywhere
+    else that writes itself is refused, and so is a subclass of any type here
+    that the package does not itself define.
+    """
+    global _OWN_TYPES
+    if _OWN_TYPES is None:
+        from prism.schema import (
+            ArraySchema,
+            BooleanSchema,
+            EnumSchema,
+            NumberSchema,
+            ObjectSchema,
+            Schema,
+            StringSchema,
+        )
+        from prism.value_objects.generated_audio import GeneratedAudio
+        from prism.value_objects.generated_image import GeneratedImage
+        from prism.value_objects.media import Text
+        from prism.value_objects.media_file import Audio, Document, Image, Media, Video
+        from prism.value_objects.provider_tool import ProviderTool
+        from prism.value_objects.tool_call import ToolCall
+        from prism.value_objects.tool_result import ToolResult
+
+        _OWN_TYPES = frozenset(
+            {
+                Schema,
+                StringSchema,
+                NumberSchema,
+                BooleanSchema,
+                ObjectSchema,
+                ArraySchema,
+                EnumSchema,
+                Text,
+                Media,
+                Image,
+                Audio,
+                Video,
+                Document,
+                GeneratedImage,
+                GeneratedAudio,
+                ProviderTool,
+                ToolCall,
+                ToolResult,
+            }
+        )
+    return _OWN_TYPES
 
 
 def encode(value: Any) -> str:
