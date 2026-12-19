@@ -12,7 +12,7 @@ const merged = { status: 'ahead', base_commit: { sha }, merge_base_commit: { sha
 const unmerged = { status: 'behind', base_commit: { sha }, merge_base_commit: { sha } };
 const branch = [{ name: 'reviewed-change', commit: { sha } }];
 
-function execute(t, scenario, release = false) {
+function execute(t, scenario, release = false, event = 'pull_request') {
   const root = mkdtempSync(join(tmpdir(), 'prism-parity-provenance-'));
   t.after(() => { assert(root.startsWith(join(tmpdir(), 'prism-parity-provenance-'))); rmSync(root, { recursive: true, force: true }); });
   const scripts = join(root, '.github/scripts'), output = join(root, 'output'), mock = join(root, 'mock.mjs');
@@ -32,7 +32,7 @@ cp.execFileSync = (file, args) => {
 };
 syncBuiltinESMExports();
 `);
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(mock).href, join(scripts, 'parity-pin.mjs'), ...(release ? ['--release'] : [])], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: output, NODE_OPTIONS: '', NODE_PATH: '' }, encoding: 'utf8', timeout: 10_000 });
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(mock).href, join(scripts, 'parity-pin.mjs'), ...(release ? ['--release'] : [])], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: event, NODE_OPTIONS: '', NODE_PATH: '' }, encoding: 'utf8', timeout: 10_000 });
   assert.doesNotMatch(result.stderr, /synthetic-api-secret/);
   return { ...result, output };
 }
@@ -60,6 +60,21 @@ for (const [name, scenario] of Object.entries({
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
     assert.equal(existsSync(result.output), false);
+  });
+}
+
+for (const event of ['push', 'schedule', 'workflow_dispatch', '', 'pull_request_target']) {
+  test('outside a pull request (' + (event || 'no event') + ') an unmerged branch head is refused before output', (t) => {
+    const result = execute(t, { branches: branch, comparison: unmerged }, false, event);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(existsSync(result.output), false);
+  });
+
+  test('outside a pull request (' + (event || 'no event') + ') a merged pin is accepted', (t) => {
+    const result = execute(t, { branches: [], comparison: merged }, false, event);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(result.output, 'utf8'), 'sha=' + sha + '\n');
   });
 }
 
