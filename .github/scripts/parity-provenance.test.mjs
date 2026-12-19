@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -134,27 +134,31 @@ test('no checkout in a job that runs parity code, or in publish, leaves the job 
   }
 });
 
-test('the scheduled jobs run no package manager once prism-parity is on disk', () => {
-  const manager = /^ {8}(?:run: |\s*)(?:python3? -m )?(?:pip3?|uv|pipx|poetry|pdm|hatch|conda|npm|npx|pnpm|yarn)\s+(?:install|sync|add|ci|i|run|exec|build|develop)\b/m;
-  let scheduled = 0;
-  for (const name of ['conformance', 'factcheck', 'static', 'tests', 'parity-drift']) {
-    const text = readFileSync(new URL('../workflows/' + name + '.yml', import.meta.url), 'utf8');
+test('once prism-parity is on disk in a scheduled or dispatched job, only node runs a checked-in script', () => {
+  // Every step after the checkout must be one of these, whole: no package
+  // manager, no interpreter module, no cache, no token, no other action.
+  const allowed = [
+    /^uses: actions\/setup-node@v\d+\n {8}with:\n {10}node-version: "\d+"\n\s*$/,
+    /^(?:name: [^\n]+\n {8})?(?:if: [^\n]+\n {8})?run: node \.parity\/tools\/[\w.-]+\.mjs(?: --[a-z-]+)*\n\s*$/,
+  ];
+  const directory = new URL('../workflows/', import.meta.url);
+  let checked = 0;
+  for (const name of readdirSync(directory).filter(file => file.endsWith('.yml'))) {
+    const text = readFileSync(new URL(name, directory), 'utf8');
     const on = text.slice(text.indexOf('\non:\n'), text.indexOf('\njobs:\n'));
     if (!/^ {2}(?:schedule|workflow_dispatch):/m.test(on)) continue;
     for (const job of text.split(/^ {2}(?=[a-zA-Z0-9_-]+:\s*$)/m)) {
       const steps = job.split(/^ {6}- /m).slice(1);
       const checkout = steps.findIndex(step => step.includes('repository: Particle-Academy/prism-parity'));
       if (checkout < 0) continue;
-      scheduled++;
-      for (const step of steps.slice(checkout + 1)) assert.doesNotMatch(step, manager, name + ': ' + step.split('\n')[0]);
-      if (!steps.some(step => /run: python /.test(step))) continue;
-      assert(steps.slice(0, checkout).some(step => /^ {8}run: python -m pip install --quiet -e "\.\[dev\]"$/m.test(step)), name + ': the port is installed before the checkout');
-      for (const step of steps.slice(checkout + 1).filter(step => /run: python /.test(step))) {
-        assert.match(step, /^ {10}PYTHONPATH: \.parity\/loaders\/py\/src$/m, name + ': ' + step.split('\n')[0]);
+      checked++;
+      for (const step of steps.slice(checkout + 1)) {
+        const body = step.replace(/^ {6}#[^\n]*\n/gm, '');
+        assert(allowed.some(form => form.test(body)), name + ': ' + step.split('\n')[0]);
       }
     }
   }
-  assert.equal(scheduled, 1);
+  assert.equal(checked, 1);
 });
 
 test('the drift job reads with contents: read only', () => {
