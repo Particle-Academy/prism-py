@@ -96,13 +96,13 @@ def test_tool_calls_expand_into_their_own_top_level_items() -> None:
     ]
 
 
-def test_tool_call_arguments_are_re_encoded_as_a_json_string() -> None:
+def test_tool_call_arguments_text_is_sent_as_written() -> None:
     message = AssistantMessage(
         "",
         [ToolCall(id="fc_1", name="w", arguments='{"city": "Paris"}', result_id="call_1")],
     )
 
-    assert map_messages([message, _answer("fc_1", "call_1")])[0]["arguments"] == '{"city":"Paris"}'
+    assert map_messages([message, _answer("fc_1", "call_1")])[0]["arguments"] == '{"city": "Paris"}'
 
 
 def test_tool_calls_with_no_arguments_send_an_empty_object() -> None:

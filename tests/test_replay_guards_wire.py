@@ -787,9 +787,22 @@ def test_openai_ambiguous_stored_items_are_refused(
     _refused(send("openai", messages, entry=entry), "unreplayable_stored_content")
 
 
-def test_openai_stored_items_of_other_types_are_dropped_unchecked() -> None:
+def test_openai_a_stored_item_the_provider_ran_is_replayed_and_checked() -> None:
     items = [
         {"type": "web_search_call", "ID": "x", "id": "y"},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "t"}]},
+    ]
+    outcome = send(
+        "openai",
+        [UserMessage("q"), AssistantMessage("t", [], {"output_items": items}), UserMessage("x")],
+    )
+    assert outcome.refused == "unreplayable_stored_content"
+    assert outcome.requests == 0
+
+
+def test_openai_stored_items_of_other_types_are_dropped() -> None:
+    items = [
+        {"type": "custom_kind", "id": "y"},
         {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "t"}]},
     ]
     outcome = send(
