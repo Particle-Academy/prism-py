@@ -1625,7 +1625,7 @@ def _blocks(body: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def test_a_server_result_pairs_with_the_server_call_and_a_client_result_with_the_client_call(
+def test_a_server_call_and_a_client_call_under_one_id_in_one_message_are_refused(
     recorder: Recorder,
 ) -> None:
     messages: list[Message] = [
@@ -1644,14 +1644,7 @@ def test_a_server_result_pairs_with_the_server_call_and_a_client_result_with_the
         ToolResultMessage([ToolResult("x", "", {}, "client output")]),
     ]
 
-    body = _send(recorder, ROUTE["anthropic"], messages)
-
-    assert _blocks(body) == [
-        ("tool_use", "x"),
-        ("server_tool_use", "x_1"),
-        ("web_search_tool_result", "x_1"),
-        ("tool_result", "x"),
-    ]
+    assert _refused(recorder, ROUTE["anthropic"], messages).code == "duplicate_tool_call_id"
 
 
 def test_a_client_result_naming_only_a_server_call_is_refused(recorder: Recorder) -> None:
@@ -3629,7 +3622,7 @@ NOT_CONTINUING: list[Any] = [
             ToolResult("fc_b", "p", {}, "b", tool_call_result_id="ka"),
         ],
         [],
-        "duplicate_tool_call_id",
+        "unreplayable_stored_content",
         id="two-results-one-call-id",
     ),
     pytest.param(
