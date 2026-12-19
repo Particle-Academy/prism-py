@@ -1024,12 +1024,17 @@ def _core_messages(
     return built
 
 
-@pytest.mark.parametrize(
-    ("vector", "literal"), list(zip(CORE, CORE_LITERALS, strict=True)), ids=[v["id"] for v in CORE]
-)
-def test_every_core_vector_is_sent_or_refused_as_pinned(
-    recorder: Recorder, vector: dict[str, Any], literal: dict[str, Any]
-) -> None:
+class _UnreadableCoreRow(AssertionError):
+    """A core vector row this runner cannot read: the run fails rather than passing it unread."""
+
+
+def _read_core_row(row: Any) -> dict[str, Any]:
+    """Reads one core vector row, failing the run on a row this runner cannot read."""
+    return row  # type: ignore[no-any-return]
+
+
+def _run_core_row(recorder: Recorder, row: Any, literal: Any) -> None:
+    vector = _read_core_row(row)
     route = ROUTE[vector["provider"]]
     messages = _core_messages(vector["messages"], literal["messages"])
     expected = vector["expected"]
@@ -1044,6 +1049,123 @@ def test_every_core_vector_is_sent_or_refused_as_pinned(
         assert body["input"] == expected["items"]
     else:
         assert body["messages"] == _user_turns_joined(expected["messages"])
+
+
+@pytest.mark.parametrize(
+    ("vector", "literal"), list(zip(CORE, CORE_LITERALS, strict=True)), ids=[v["id"] for v in CORE]
+)
+def test_every_core_vector_is_sent_or_refused_as_pinned(
+    recorder: Recorder, vector: dict[str, Any], literal: dict[str, Any]
+) -> None:
+    _run_core_row(recorder, vector, literal)
+
+
+def _sample(provider: str, column: str) -> dict[str, Any]:
+    for row in CORE:
+        if row["provider"] == provider and column in row["expected"]:
+            return json.loads(json.dumps(row))  # type: ignore[no-any-return]
+    raise LookupError(f"no {provider} row with {column}")
+
+
+def _with(provider: str, column: str, change: Any) -> dict[str, Any]:
+    row = _sample(provider, column)
+    change(row)
+    return row
+
+
+def _first(row: dict[str, Any], key: str) -> dict[str, Any]:
+    return next(message for message in row["messages"] if key in message)  # type: ignore[no-any-return]
+
+
+_UNREADABLE = [
+    (
+        "an unknown provider",
+        _with("openai-chat", "messages", lambda r: r.update(provider="openai-chats")),
+    ),
+    ("no expected column", _with("openai-chat", "messages", lambda r: r.update(expected={}))),
+    (
+        "a chat row expecting Responses items",
+        _with(
+            "openai-chat",
+            "messages",
+            lambda r: r.update(expected={"items": r["expected"]["messages"]}),
+        ),
+    ),
+    (
+        "a mistral row with a misspelt expected column",
+        _with(
+            "mistral",
+            "messages",
+            lambda r: r.update(expected={"message": r["expected"]["messages"]}),
+        ),
+    ),
+    (
+        "a mistral row expecting both a body and a refusal",
+        _with(
+            "mistral", "messages", lambda r: r["expected"].update(refused="duplicate_tool_call_id")
+        ),
+    ),
+    (
+        "a chat row whose expected body is not a list",
+        _with("openai-chat", "messages", lambda r: r["expected"].update(messages={})),
+    ),
+    (
+        "a mistral row refused with an empty code",
+        _with("mistral", "refused", lambda r: r["expected"].update(refused="")),
+    ),
+    (
+        "a chat row refused with a code that is not text",
+        _with("openai-chat", "refused", lambda r: r["expected"].update(refused=1)),
+    ),
+    (
+        "an unknown message role",
+        _with("openai-chat", "messages", lambda r: r["messages"][0].update(role="tool_result")),
+    ),
+    (
+        "a message key the runner does not read",
+        _with("mistral", "messages", lambda r: r["messages"][0].update(tool_call=[])),
+    ),
+    (
+        "a row key the runner does not read",
+        _with("openai-chat", "refused", lambda r: r.update(expect=r["expected"])),
+    ),
+    (
+        "a row whose messages are not a list",
+        _with("mistral", "refused", lambda r: r.update(messages={})),
+    ),
+    (
+        "a call key the runner does not read",
+        _with(
+            "openai-chat",
+            "messages",
+            lambda r: _first(r, "tool_calls")["tool_calls"][0].update(callid="c"),
+        ),
+    ),
+    (
+        "a result key the runner does not read",
+        _with(
+            "mistral",
+            "messages",
+            lambda r: _first(r, "results")["results"][0].update(tool_call_id="c"),
+        ),
+    ),
+    (
+        "a call that is not an object",
+        _with(
+            "openai-chat", "messages", lambda r: _first(r, "tool_calls").update(tool_calls=["c"])
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "row", [row for _, row in _UNREADABLE], ids=[label for label, _ in _UNREADABLE]
+)
+def test_a_core_vector_row_the_runner_cannot_read_fails_the_run(
+    recorder: Recorder, row: dict[str, Any]
+) -> None:
+    with pytest.raises(_UnreadableCoreRow, match="^Unreadable core vector row"):
+        _run_core_row(recorder, row, row)
 
 
 def _all_tool_results(content: list[Any]) -> bool:
