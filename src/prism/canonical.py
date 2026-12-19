@@ -25,16 +25,27 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from typing import Any
+
+from prism.errors import PrismError
 
 __all__ = ["encode", "normalize"]
 
 
-def normalize(value: Any) -> Any:
+def normalize(value: Any, path: str = "$") -> Any:
     """Recursively rewrite ``value`` into a shape :func:`json.dumps` renders canonically.
 
     The only rewrite is the integral-float one; everything else is passed
     through so the caller's key order and explicit ``None``s survive.
+
+    Containers must be plain: exactly a ``dict``, ``list`` or ``tuple``. A
+    subclass or another mapping could write data other than what the checks
+    before the encoder read, so it is refused. An object with a ``to_dict()``
+    is encoded from the plain data that returns.
+
+    :raises PrismError: ``canonical_json_unencodable`` (also a ``TypeError``)
+        for a value that is not plain JSON data.
     """
     if value is None or isinstance(value, (str, bool, int)):
         # bool before int on purpose: bool is a subclass of int in Python and
@@ -48,23 +59,29 @@ def normalize(value: Any) -> Any:
 
     # Plain loops: before Python 3.12 a comprehension is a stack frame of its
     # own, which halves the nesting that can be encoded.
-    if isinstance(value, dict):
+    if type(value) is dict:
         mapped: dict[Any, Any] = {}
         for key, item in value.items():
-            mapped[key] = normalize(item)
+            mapped[key] = normalize(item, f"{path}.{key}")
         return mapped
 
-    if isinstance(value, (list, tuple)):
+    if type(value) is list or type(value) is tuple:
         items: list[Any] = []
-        for item in value:
-            items.append(normalize(item))
+        for index, item in enumerate(value):
+            items.append(normalize(item, f"{path}[{index}]"))
         return items
+
+    if isinstance(value, (dict, list, tuple, Mapping)):
+        raise PrismError.canonical_json_unencodable(path)
 
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
-        return normalize(to_dict())
+        written = to_dict()
+        if type(written) is not dict:
+            raise PrismError.canonical_json_unencodable(path)
+        return normalize(written, path)
 
-    raise TypeError(f"{type(value).__name__} is not JSON encodable")
+    raise PrismError.canonical_json_unencodable(path)
 
 
 def encode(value: Any) -> str:
