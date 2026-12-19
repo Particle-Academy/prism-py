@@ -56,7 +56,9 @@ def test_the_encoder_refuses_values_that_are_not_plain_data(label: str, value: A
 
 
 def test_plain_dicts_lists_and_tuples_encode_as_before() -> None:
-    assert canonical.encode({"a": [1, (2, 3)], "b": {"c": None}}) == '{"a":[1,[2,3]],"b":{"c":null}}'
+    assert (
+        canonical.encode({"a": [1, (2, 3)], "b": {"c": None}}) == '{"a":[1,[2,3]],"b":{"c":null}}'
+    )
 
 
 @pytest.mark.parametrize("route", ["anthropic", "openai", "mistral"])
