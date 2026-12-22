@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- On OpenAI Responses, a tool call from a stream is sent back with its own id as `call_id` and without an item `id`, and a tool result with no result id is sent under the `call_id` of the call it answers. Both went out with `call_id` null, and the call with its `call_id` as its item `id`. A conversation stored by an earlier version goes on as it is stored. The same holds for calls from chat completions or another provider sent on to OpenAI Responses. A result whose call is not in the request, as with `previous_response_id`, still needs its `tool_call_result_id`: set it to the call's id.
+- On OpenAI Responses, a conversation can go on after a streamed tool call. Earlier versions sent the call and its result with an empty `call_id`, and the call with a wrong item `id`. Now both are sent under the call's own id, and the item `id` is left out. A conversation stored by an earlier version goes on as it is stored, also when the app gave the call its own id as its `result_id`. The same holds for calls from chat completions or another provider sent on to OpenAI Responses. An app that sends only results with `previous_response_id` still has to set each result's `tool_call_result_id` to the call's id.
+- Known limit: a whole reply (`as_text()`) can hold a tool call and still not end on it, for example when a message follows the call. Prism hands over the call but stores the reply without it, so a result you send for it has no call beside it, and the provider may refuse the request. Leave such a call without a result and send your next message.
 
 ## 0.12.0 — 2026-11-26
 
