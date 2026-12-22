@@ -205,6 +205,10 @@ class AnthropicStreamMapper:
         if block.type == "text":
             return TextCompleteEvent(text=block.text, message_id=self._message_id)
 
+        # A thinking block is not a call. The stream does not report it.
+        if block.type in ("thinking", "redacted_thinking"):
+            return None
+
         return ToolCallEvent(
             tool_call=ToolCall(id=block.id, name=block.name, arguments=block.text),
             message_id=self._message_id,

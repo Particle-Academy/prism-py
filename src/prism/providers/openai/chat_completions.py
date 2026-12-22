@@ -30,7 +30,6 @@ from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.openai.response import validate_response_body
-from prism.providers.replay_guards import build_id_keyed_messages
 from prism.providers.support import data_uri
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
@@ -47,6 +46,7 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
+from prism.value_objects.replayable_messages import replayable_messages
 
 __all__ = [
     "build_chat_request_body",
@@ -161,33 +161,29 @@ def map_chat_messages(
 ) -> list[dict[str, Any]]:
     """System prompts first, then the conversation in order.
 
-    A tool call a later result answers on the wire is sent with no arguments
-    if its own could not be parsed, and one nobody answers is refused. The
-    pairing is checked on the messages built (see
-    :func:`build_id_keyed_messages`). A user message's attributes are never
-    sent here, and reserved ones are still refused, so a request is refused or
-    accepted the same way whichever API format carries it.
-
-    :raises PrismError: ``unknown_message_type``, ``invalid_tool_call_id``,
-        ``reserved_message_attribute``, ``malformed_tool_call_arguments``
+    The conversation goes through :func:`replayable_messages` first: a tool
+    call a later result answered is sent with no arguments if its own could not
+    be parsed, and one nobody answered still fails when it is mapped.
     """
-    return build_id_keyed_messages(messages, system_prompts, _map_chat_message)
+    mapped: list[dict[str, Any]] = []
 
+    for message in [*system_prompts, *replayable_messages(messages, text_only=True)]:
+        if isinstance(message, SystemMessage):
+            mapped.append({"role": "system", "content": message.content})
+        elif isinstance(message, UserMessage):
+            mapped.append(_map_user_message(message))
+        elif isinstance(message, AssistantMessage):
+            mapped.append(_map_assistant_message(message))
+        elif isinstance(message, ToolResultMessage):
+            # One message per result, keyed by the CALL id.
+            mapped.extend(
+                {"role": "tool", "tool_call_id": result.tool_call_id, "content": result.result}
+                for result in message.tool_results
+            )
+        else:
+            raise PrismError.unknown_message_type(type(message).__name__)
 
-def _map_chat_message(message: Message) -> list[dict[str, Any]]:
-    if isinstance(message, SystemMessage):
-        return [{"role": "system", "content": message.content}]
-    if isinstance(message, UserMessage):
-        return [_map_user_message(message)]
-    if isinstance(message, AssistantMessage):
-        return [_map_assistant_message(message)]
-    if isinstance(message, ToolResultMessage):
-        # One message per result, keyed by the CALL id.
-        return [
-            {"role": "tool", "tool_call_id": result.tool_call_id, "content": result.result}
-            for result in message.tool_results
-        ]
-    raise PrismError.unknown_message_type(type(message).__name__)
+    return mapped
 
 
 def _map_user_message(message: UserMessage) -> dict[str, Any]:
