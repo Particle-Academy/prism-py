@@ -68,7 +68,7 @@ def map_messages(
     """
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *replayable_messages(messages)]:
+    for message in [*system_prompts, *replayable_messages(messages, text_only=True)]:
         mapped.extend(_map_message(message))
 
     return mapped

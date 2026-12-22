@@ -4,13 +4,75 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
 from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage
+from prism.value_objects.tool_call import ToolCall
+from prism.value_objects.tool_result import ToolResult
 
 __all__ = ["replayable_messages"]
 
 
-def replayable_messages(messages: Sequence[Message]) -> list[Message]:
+def _items(message: Message) -> list[Any]:
+    """The tool calls of an assistant message, or the results of any other."""
+    calls = isinstance(message, AssistantMessage)
+    held = getattr(message, "tool_calls" if calls else "tool_results", None)
+    kind = ToolCall if calls else ToolResult
+    return [item for item in held if isinstance(item, kind)] if isinstance(held, list) else []
+
+
+def _ids(item: ToolCall | ToolResult) -> set[str]:
+    """Its id, where a missing one is an empty one, and its result id if it has one.
+
+    As ``repr``, since a stored id may be a value that cannot be a key.
+    """
+    prefix = "" if isinstance(item, ToolCall) else "tool_call_"
+    own, second = (getattr(item, prefix + name, None) for name in ("id", "result_id"))
+    return {repr("" if own is None else own)} | ({repr(second)} if second else set())
+
+
+def _is_empty(item: ToolCall | ToolResult) -> bool:
+    """A result without a tool name, or a call without a name and arguments.
+
+    An empty list and unreadable text are arguments.
+    """
+    if isinstance(item, ToolResult):
+        return not getattr(item, "tool_name", None)
+    arguments = getattr(item, "arguments", None)
+    return not getattr(item, "name", None) and arguments in (None, "", "{}", {})
+
+
+def _without_empty_calls(messages: list[Message], text_only: bool) -> list[Message]:
+    """Leave out each tool call without a name and arguments, and its results.
+
+    Such a call names no tool, so nothing can run or answer it. One that shares
+    an id with another call, or with a result that names a tool, stays. When a
+    result would be left without its call, nothing is left out. A message that
+    held nothing else goes.
+    """
+    items = [item for message in messages for item in _items(message)]
+    taken = {key for item in items if not _is_empty(item) for key in _ids(item)}
+    empty = [_ids(item) for item in items if isinstance(item, ToolCall) and _is_empty(item)]
+    gone = {key for ids in empty if not ids & taken for key in ids}
+    results = [item for item in items if isinstance(item, ToolResult) and _ids(item) & gone]
+    if not gone or not all(_is_empty(result) and _ids(result) <= gone for result in results):
+        return messages
+
+    kept: list[Message] = []
+    for message in messages:
+        out = {id(item) for item in _items(message) if _is_empty(item) and _ids(item) <= gone}
+        if out:
+            field = "tool_calls" if isinstance(message, AssistantMessage) else "tool_results"
+            left = [item for item in getattr(message, field) if id(item) not in out]
+            more = getattr(message, "additional_content", None) and not text_only
+            if not (left or more or getattr(message, "content", None)):
+                continue
+            message = replace(message, **{field: left})  # type: ignore[type-var]
+        kept.append(message)
+    return kept
+
+
+def replayable_messages(messages: Sequence[Message], *, text_only: bool = False) -> list[Message]:
     """Replace unusable arguments on every tool call a later message answered.
 
     A tool call whose arguments could not be parsed cannot go back as written,
@@ -18,8 +80,10 @@ def replayable_messages(messages: Sequence[Message]) -> list[Message]:
     is on record and the call is sent with no arguments. A call nobody answered
     is left alone, so that mapping it still fails with
     ``malformed_tool_call_arguments``.
+
+    ``text_only`` is for a provider that is sent no ``additional_content``.
     """
-    replayable = list(messages)
+    replayable = _without_empty_calls(list(messages), text_only)
     answered: set[str] = set()
 
     for index in range(len(replayable) - 1, -1, -1):

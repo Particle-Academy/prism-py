@@ -167,7 +167,7 @@ def map_chat_messages(
     """
     mapped: list[dict[str, Any]] = []
 
-    for message in [*system_prompts, *replayable_messages(messages)]:
+    for message in [*system_prompts, *replayable_messages(messages, text_only=True)]:
         if isinstance(message, SystemMessage):
             mapped.append({"role": "system", "content": message.content})
         elif isinstance(message, UserMessage):
