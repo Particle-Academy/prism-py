@@ -353,7 +353,7 @@ def test_an_id_that_is_no_text_goes_out_as_before(call_id: Any) -> None:
 
 
 @pytest.mark.parametrize("order", list(permutations(range(3))), ids=lambda order: str(order))
-def test_only_a_call_that_shares_an_id_itself_stays(order: tuple[int, ...]) -> None:
+def test_calls_that_share_ids_in_a_chain_are_sent_as_stored(order: tuple[int, ...]) -> None:
     calls = [
         ToolCall("a", "pay", '{"v": 1}'),
         ToolCall("a", "", "", "b"),
@@ -363,8 +363,8 @@ def test_only_a_call_that_shares_an_id_itself_stays(order: tuple[int, ...]) -> N
     turn = AssistantMessage("", [calls[at] for at in order])
     assert sent("anthropic", turn, ToolResultMessage([results[at] for at in order])) == [
         ["user", "ask"],
-        *(["call", "a", calls[at].name] for at in order if at != 2),
-        ["result", "a", "nothing"],
+        *(["call", calls[at].id, calls[at].name] for at in order),
+        *(["result", results[at].tool_call_id, "nothing"] for at in order),
         ["user", "next"],
     ]
 
