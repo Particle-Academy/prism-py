@@ -232,6 +232,20 @@ def test_a_result_naming_two_calls_of_one_turn_is_not_given_to_either() -> None:
     assert sent_input(messages)[-1] == output(None, "sunny")
 
 
+def test_a_call_and_a_result_without_any_id_are_not_given_one() -> None:
+    messages = [
+        UserMessage("Weather?"),
+        AssistantMessage("", [ToolCall("", "weather", {})]),
+        ToolResultMessage([ToolResult("", "weather", {}, "sunny")]),
+    ]
+
+    assert sent_input(messages) == [
+        QUESTION,
+        {"call_id": None, "type": "function_call", "name": "weather", "arguments": "{}"},
+        output(None, "sunny"),
+    ]
+
+
 def test_a_result_whose_call_is_not_in_the_request_goes_out_as_given() -> None:
     options = {"previous_response_id": "resp_1"}
 
