@@ -178,9 +178,10 @@ def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
             for call in calls:
                 mapped.append(
                     {
-                        # A call with no result id (from a stream or from chat
-                        # completions) has its call_id as its id, and no item id.
-                        **({} if call.result_id is None else {"id": call.id}),
+                        # A call from a stream or from chat completions has its
+                        # call_id as its id, and no item id. An app may have
+                        # stored that id as its result id too.
+                        **({} if call.result_id in (None, call.id) else {"id": call.id}),
                         "call_id": _call_id_of(call),
                         "type": "function_call",
                         "name": call.name,
