@@ -49,16 +49,6 @@ class ErrorCode(str, Enum):
     #: A guarded fetch's answer was larger than ``max_bytes`` (G-90).
     MEDIA_TOO_LARGE = "media_too_large"
     UNFETCHABLE_MEDIA = "unfetchable_media"
-    #: A user message's additional attributes set a field that decides its role or content.
-    RESERVED_MESSAGE_ATTRIBUTE = "reserved_message_attribute"
-    #: Two tool calls or two tool results in one request would be sent with the same id.
-    DUPLICATE_TOOL_CALL_ID = "duplicate_tool_call_id"
-    #: A tool result does not name exactly one tool call of the request.
-    UNRESOLVED_TOOL_RESULT = "unresolved_tool_result"
-    #: A tool call's or result's id is not well-formed text, or is empty where one is required.
-    INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
-    #: Replayed stored provider content could be read as something other than what was checked.
-    UNREPLAYABLE_STORED_CONTENT = "unreplayable_stored_content"
 
 
 class PrismError(Exception):
@@ -180,40 +170,4 @@ class PrismError(Exception):
         return cls(
             ErrorCode.TOOL_LOOP_NOT_SUPPORTED,
             "The response finished on tool calls. Executing tools is not part of this slice.",
-        )
-
-    @classmethod
-    def duplicate_tool_call_id(cls) -> PrismError:
-        """Names no ids, arguments or content."""
-        return cls(
-            ErrorCode.DUPLICATE_TOOL_CALL_ID,
-            "Two tool calls or two tool results in this request would be sent with the same "
-            "id, so they could not be told apart.",
-        )
-
-    @classmethod
-    def unresolved_tool_result(cls) -> PrismError:
-        return cls(
-            ErrorCode.UNRESOLVED_TOOL_RESULT,
-            "A tool result in this request does not name exactly one of its tool calls, so "
-            "it could not be sent under that call.",
-        )
-
-    @classmethod
-    def invalid_tool_call_id(cls) -> PrismError:
-        """Names no ids."""
-        return cls(
-            ErrorCode.INVALID_TOOL_CALL_ID,
-            "A tool call or tool result in this request has an id that is not a string, or "
-            "is empty where an id is required, so it could not be paired.",
-        )
-
-    @classmethod
-    def unreplayable_stored_content(cls) -> PrismError:
-        return cls(
-            ErrorCode.UNREPLAYABLE_STORED_CONTENT,
-            "Stored provider content in this request could be read as something other than "
-            "what was checked (a key differing from another only in case or form, a type "
-            "that is not one plain lower-case name, or a block or item that does not belong "
-            "where it is), so it was not sent.",
         )

@@ -15,7 +15,6 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.replay_guards import build_id_keyed_messages
 from prism.providers.support import data_uri
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
@@ -26,6 +25,7 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
+from prism.value_objects.replayable_messages import replayable_messages
 
 __all__ = [
     "map_finish_reason",
@@ -65,14 +65,13 @@ def map_messages(
 
     Mistral weights the earliest system turn most heavily, and a caller who set
     one expects it to lead.
-
-    The pairing is checked on the messages built (see
-    :func:`build_id_keyed_messages`).
-
-    :raises PrismError: ``unknown_message_type``, ``invalid_tool_call_id``,
-        ``reserved_message_attribute``, ``malformed_tool_call_arguments``
     """
-    return build_id_keyed_messages(messages, system_prompts, _map_message)
+    mapped: list[dict[str, Any]] = []
+
+    for message in [*system_prompts, *replayable_messages(messages, text_only=True)]:
+        mapped.extend(_map_message(message))
+
+    return mapped
 
 
 def _map_message(message: Message) -> list[dict[str, Any]]:
