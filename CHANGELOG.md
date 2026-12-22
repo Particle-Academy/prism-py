@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.1 — 2026-12-22
+
 - On OpenAI Responses, a conversation can go on after a streamed tool call. Earlier versions sent the call and its result with an empty `call_id`, and the call with a wrong item `id`. Now both are sent under the call's own id, and the item `id` is left out. A conversation stored by an earlier version goes on as it is stored, also when the app gave the call its own id as its `result_id`. The same holds for calls from chat completions or another provider sent on to OpenAI Responses. An app that sends only results with `previous_response_id` still has to set each result's `tool_call_result_id` to the call's id.
 - Known limit: a whole reply (`as_text()`) can hold a tool call and still not end on it, for example when a message follows the call. Prism hands over the call but stores the reply without it, so a result you send for it has no call beside it, and the provider may refuse the request. Leave such a call without a result and send your next message.
 - On Anthropic, a thinking block of a streamed reply no longer arrives as a tool call. Earlier versions reported it as a call with an empty id, name and arguments, and the next request then held that empty call.
