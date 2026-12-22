@@ -62,8 +62,8 @@ def _without_empty_calls(messages: list[Message], text_only: bool) -> list[Messa
 
     Such a call names no tool, so nothing can run or answer it. One that shares
     an id with another call, also one in the provider's own items, or with a
-    result that names a tool, stays. When a result would be left without its
-    call, nothing is left out. A message that held nothing else goes.
+    result that names a tool, stays. When a call or a result would be left
+    without the other, nothing is left out. A message that held nothing else goes.
     """
     items = [item for message in messages for item in _items(message)]
     taken = {key for item in items if not _is_empty(item) for key in _ids(item)}
@@ -72,6 +72,8 @@ def _without_empty_calls(messages: list[Message], text_only: bool) -> list[Messa
     empty = [_ids(item) for item in items if isinstance(item, ToolCall) and _is_empty(item)]
     gone = {key for ids in empty if not ids & taken for key in ids}
     results = [item for item in items if isinstance(item, ToolResult) and _ids(item) & gone]
+    if any(ids & taken and ids & gone for ids in empty):
+        return messages
     if not gone or not all(_is_empty(result) and _ids(result) <= gone for result in results):
         return messages
 

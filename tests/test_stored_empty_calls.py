@@ -470,3 +470,18 @@ def test_a_call_kept_in_the_providers_own_items_keeps_its_result(route: str, nam
     results = [part[1] for part in request if part[0] == "result"]
 
     assert calls == results == ([] if route in ("chat", "mistral") else ["call_1"])
+
+
+def test_an_empty_call_that_stays_keeps_its_result_when_another_empty_call_has_its_id() -> None:
+    """The first stays for the id it shares with the named call, so its result does too."""
+    calls = [
+        ToolCall("a", "", "", "b"),
+        ToolCall("c", "pay", '{"v": 1}', "b"),
+        ToolCall("d", "", "", "a"),
+    ]
+    messages = [
+        AssistantMessage("hi", calls),
+        ToolResultMessage([unnamed("a"), ToolResult("c", "pay", {"v": 1}, "paid", "b")]),
+    ]
+
+    assert replayable_messages(messages) == messages
