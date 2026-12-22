@@ -51,16 +51,21 @@ def map_messages(
     separate field, and the roles are shaped differently in the same payload: a
     system message maps to a bare string ``content``, a user message to a list
     of parts.
+
+    A result goes out under the ``call_id`` of the call it answers, so the ones
+    sent so far are kept by the id a result names its call by.
     """
     mapped: list[dict[str, Any]] = []
+    call_ids: dict[str, str | None] = {}
 
     for message in [*system_prompts, *replayable_messages(messages)]:
         if isinstance(message, UserMessage):
             mapped.append(_map_user_message(message))
         elif isinstance(message, AssistantMessage):
             mapped.extend(_map_assistant_message(message))
+            call_ids.update(_call_ids_by_id(message.tool_calls))
         elif isinstance(message, ToolResultMessage):
-            mapped.extend(_map_tool_result_message(message))
+            mapped.extend(_map_tool_result_message(message, call_ids))
         elif isinstance(message, SystemMessage):
             mapped.append({"role": "system", "content": message.content})
         else:
@@ -173,8 +178,10 @@ def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
             for call in calls:
                 mapped.append(
                     {
-                        "id": call.id,
-                        "call_id": call.result_id,
+                        # A call with no result id (from a stream or from chat
+                        # completions) has its call_id as its id, and no item id.
+                        **({} if call.result_id is None else {"id": call.id}),
+                        "call_id": _call_id_of(call),
                         "type": "function_call",
                         "name": call.name,
                         # A JSON STRING, not an object: the arguments are
@@ -197,6 +204,23 @@ def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
     return mapped
 
 
+def _call_id_of(call: ToolCall) -> str | None:
+    """The ``call_id`` a call is sent under: its result id, or its own id without one."""
+    return call.result_id if call.result_id is not None else call.id or None
+
+
+def _call_ids_by_id(calls: Sequence[ToolCall]) -> dict[str, str | None]:
+    """The ``call_id`` of each call of a turn, by its id; ``None`` where two calls differ."""
+    found: dict[str, str | None] = {}
+
+    for call in calls:
+        if isinstance(call.id, str) and call.id != "":
+            call_id = _call_id_of(call)
+            found[call.id] = call_id if found.get(call.id, call_id) == call_id else None
+
+    return found
+
+
 def _group_by_reasoning_id(calls: Sequence[ToolCall]) -> list[tuple[str, list[ToolCall]]]:
     """Group calls by reasoning id, keeping first-seen group order."""
     groups: dict[str, list[ToolCall]] = {}
@@ -207,7 +231,9 @@ def _group_by_reasoning_id(calls: Sequence[ToolCall]) -> list[tuple[str, list[To
     return list(groups.items())
 
 
-def _map_tool_result_message(message: ToolResultMessage) -> list[dict[str, Any]]:
+def _map_tool_result_message(
+    message: ToolResultMessage, call_ids: Mapping[str, str | None]
+) -> list[dict[str, Any]]:
     mapped: list[dict[str, Any]] = []
 
     for result in message.tool_results:
@@ -225,8 +251,11 @@ def _map_tool_result_message(message: ToolResultMessage) -> list[dict[str, Any]]
         mapped.append(
             {
                 "type": "function_call_output",
-                # Keyed by the RESULT id, not the tool call id.
-                "call_id": result.tool_call_result_id,
+                # Keyed by the RESULT id, not the tool call id. A result that
+                # has none takes the call_id its call was sent under.
+                "call_id": result.tool_call_result_id
+                if result.tool_call_result_id is not None
+                else call_ids.get(result.tool_call_id),
                 "output": payload,
             }
         )
