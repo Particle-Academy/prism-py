@@ -6,6 +6,8 @@
 - Known limit: a whole reply (`as_text()`) can hold a tool call and still not end on it, for example when a message follows the call. Prism hands over the call but stores the reply without it, so a result you send for it has no call beside it, and the provider may refuse the request. Leave such a call without a result and send your next message.
 - On Anthropic, a thinking block of a streamed reply no longer arrives as a tool call. Earlier versions reported it as a call with an empty id, name and arguments, and the next request then held that empty call.
 - Known limit: a stream does not keep thinking blocks. The next request goes out without them, and the model loses that reasoning.
+- A conversation that an earlier version stored with an empty tool call can go on. A stored call that has no name and no arguments is left out of the request, with its result, on every provider. The stored messages are not changed. The call stays when a call with a name or arguments, or a result that names a tool, has the same id, or when a result would be left without its call. A server that accepts a call without a name no longer receives such a call, also when it has an id.
+- Known limit: if another tool call of the same stored reply has no result, the conversation goes on only after that call got a result.
 
 ## 0.12.0 — 2026-11-26
 
