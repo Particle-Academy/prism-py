@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On OpenAI Responses, a tool call from a stream is sent back with its own id as `call_id` and without an item `id`, and a tool result with no result id is sent under the `call_id` of the call it answers. Both went out with `call_id` null, so a streamed conversation could not go on after a tool call. A conversation stored by an earlier version goes on as it is stored. The same holds for calls from chat completions or another provider sent on to OpenAI Responses. A result whose call is not in the request, as with `previous_response_id`, still needs its `tool_call_result_id`: set it to the call's id.
+- On OpenAI Responses, a tool call from a stream is sent back with its own id as `call_id` and without an item `id`, and a tool result with no result id is sent under the `call_id` of the call it answers. Both went out with `call_id` null, and the call with its `call_id` as its item `id`. A conversation stored by an earlier version goes on as it is stored. The same holds for calls from chat completions or another provider sent on to OpenAI Responses. A result whose call is not in the request, as with `previous_response_id`, still needs its `tool_call_result_id`: set it to the call's id.
 
 ## 0.12.0 — 2026-11-26
 
