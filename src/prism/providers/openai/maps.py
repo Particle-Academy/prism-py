@@ -3,21 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 from prism import canonical
 from prism._php import data_get, is_truthy, strval
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.message_guards import refuse_non_system_prompts
 from prism.providers.openai.replay import replayable_items
-from prism.providers.replay_guards import (
-    is_well_formed_id,
-    refuse_ambiguous_stored_content,
-    refuse_invalid_tool_call_ids,
-    refuse_reserved_message_attributes,
-)
 from prism.providers.support import data_uri
 from prism.tool import Tool
 from prism.value_objects import (
@@ -30,7 +22,8 @@ from prism.value_objects import (
     UserMessage,
 )
 from prism.value_objects.media_file import Document, Image
-from prism.value_objects.tool_result import ToolResult
+from prism.value_objects.replayable_messages import replayable_messages
+from prism.value_objects.tool_call import ToolCall as _ToolCall
 
 __all__ = [
     "map_finish_reason",
@@ -59,234 +52,26 @@ def map_messages(
     system message maps to a bare string ``content``, a user message to a list
     of parts.
 
-    Tool calls and results pair on ``call_id``: a call's result id, or its own
-    id when it has none. Every result is checked against the calls of the
-    request and sent under the call_id of the one call it names, and the request
-    is checked as built: no two function_calls or outputs share a call_id, and
-    a function_call sent with ``{}`` in place of arguments that could not be
-    parsed has an output sent under its call_id after it.
-
-    :raises PrismError: ``unknown_message_type``, ``reserved_message_attribute``,
-        ``invalid_tool_call_id``, ``unreplayable_stored_content``,
-        ``duplicate_tool_call_id``, ``unresolved_tool_result``,
-        ``malformed_tool_call_arguments``
+    A result goes out under the ``call_id`` of the call it answers, so the ones
+    sent so far are kept by the id a result names its call by.
     """
-    refuse_non_system_prompts(system_prompts)
-    refuse_reserved_message_attributes(messages)
-    refuse_invalid_tool_call_ids(messages)
-    _refuse_shared_tool_call_ids(messages)
     mapped: list[dict[str, Any]] = []
-    emitted: list[_Emitted] = []
-    outputs: list[tuple[dict[str, Any], ToolResult]] = []
+    call_ids: dict[str, str | None] = {}
 
-    for message in [*system_prompts, *messages]:
+    for message in [*system_prompts, *replayable_messages(messages)]:
         if isinstance(message, UserMessage):
             mapped.append(_map_user_message(message))
         elif isinstance(message, AssistantMessage):
-            _map_assistant_message(message, mapped, emitted)
+            mapped.extend(_map_assistant_message(message))
+            call_ids.update(_call_ids_by_id(message.tool_calls))
         elif isinstance(message, ToolResultMessage):
-            for result in message.tool_results:
-                # The call_id is resolved once every call of the request is known.
-                item = {
-                    "type": "function_call_output",
-                    "call_id": None,
-                    "output": _stringify_output(result.result),
-                }
-                mapped.append(item)
-                outputs.append((item, result))
+            mapped.extend(_map_tool_result_message(message, call_ids))
         elif isinstance(message, SystemMessage):
             mapped.append({"role": "system", "content": message.content})
         else:
             raise PrismError.unknown_message_type(type(message).__name__)
 
-    for item, result in outputs:
-        item["call_id"] = _resolve_result_call_id(result, emitted)
-    _refuse_duplicate_call_ids(mapped)
-    _replay_malformed_only_when_answered(mapped, emitted, [item for item, _ in outputs])
-
     return mapped
-
-
-@dataclass
-class _Emitted:
-    """A function_call the request carries.
-
-    Whether it holds one of the request's calls, that call's id (``None`` when
-    it holds none), the call_id it is sent under, and the call its arguments
-    stand for when they could not be parsed (sent as ``{}`` only if answered).
-    """
-
-    item: dict[str, Any]
-    holds: bool
-    call_id: Any
-    wire: Any
-    malformed: ToolCall | None
-
-
-def _wire(value: Any) -> str:
-    """A value as the request writes it."""
-    try:
-        return canonical.encode(value)
-    except (TypeError, ValueError):
-        return repr(value)
-
-
-def _refuse_shared_tool_call_ids(messages: Sequence[Message]) -> None:
-    """Two tool calls of the request sharing a non-empty id.
-
-    A result names its call by that id, so nothing on the wire can say which of
-    two such calls it answers, whatever result ids they carry. An empty id is
-    no id, and is left to the checks on the request built.
-
-    :raises PrismError: ``duplicate_tool_call_id``
-    """
-    seen: set[str] = set()
-    for message in messages:
-        if not isinstance(message, AssistantMessage):
-            continue
-        for call in message.tool_calls:
-            if call.id == "":
-                continue
-            if call.id in seen:
-                raise PrismError.duplicate_tool_call_id()
-            seen.add(call.id)
-
-
-def _refuse_duplicate_call_ids(items: Sequence[Mapping[str, Any]]) -> None:
-    """Two function_calls or two outputs sharing a call_id, or two function_calls an item id.
-
-    :raises PrismError: ``duplicate_tool_call_id``; names no ids or arguments.
-    """
-    for item_type, key in (
-        ("function_call", "call_id"),
-        ("function_call_output", "call_id"),
-        ("function_call", "id"),
-    ):
-        seen: set[str] = set()
-        for item in items:
-            if item.get("type") != item_type:
-                continue
-            value = item.get(key)
-            # An item id is optional on input; only a non-empty string can repeat.
-            if key == "id" and (not isinstance(value, str) or value == ""):
-                continue
-            written = _wire(value)
-            if written in seen:
-                raise PrismError.duplicate_tool_call_id()
-            seen.add(written)
-
-
-def _replay_malformed_only_when_answered(
-    items: Sequence[dict[str, Any]], emitted: Sequence[_Emitted], outputs: Sequence[dict[str, Any]]
-) -> None:
-    """A function_call sent with ``{}`` must have an output under its call_id after it.
-
-    :raises PrismError: ``malformed_tool_call_arguments``
-    """
-    position = {id(item): index for index, item in enumerate(items)}
-    for entry in emitted:
-        if entry.malformed is None:
-            continue
-        at = position[id(entry.item)]
-        if any(
-            output.get("call_id") == entry.wire and position[id(output)] > at for output in outputs
-        ):
-            continue
-        # Reading the arguments raises the precise refusal.
-        entry.malformed.decoded_arguments()
-        raise PrismError.malformed_tool_call_arguments(entry.malformed.name)
-
-
-def _resolve_result_call_id(result: ToolResult, emitted: Sequence[_Emitted]) -> str:
-    """The call_id a tool result is sent with, never another call's.
-
-    With a result id: when a call in the request has the id the result names,
-    that call must be sent under the result id, and no call with another id may
-    be. When no call has that id and none is sent under the result id, it is
-    passed through, for a request answering calls the server already holds.
-
-    Without a result id, the result takes the call_id of the ONE function_call
-    holding the call whose id it names. No call, several calls, or an id that is
-    another function_call's call_id is refused.
-
-    :raises PrismError: ``unresolved_tool_result``
-    """
-    named = [entry for entry in emitted if entry.holds and entry.call_id == result.tool_call_id]
-    result_id = result.tool_call_result_id
-    if result_id is not None:
-        if result_id == "":
-            raise PrismError.unresolved_tool_result()
-        if named and not any(entry.wire == result_id for entry in named):
-            raise PrismError.unresolved_tool_result()
-        if any(
-            entry.wire == result_id and not (entry.holds and entry.call_id == result.tool_call_id)
-            for entry in emitted
-        ):
-            raise PrismError.unresolved_tool_result()
-        return result_id
-    if len(named) != 1:
-        raise PrismError.unresolved_tool_result()
-    call = named[0]
-    if any(entry is not call and entry.wire == result.tool_call_id for entry in emitted):
-        raise PrismError.unresolved_tool_result()
-    if not isinstance(call.wire, str) or call.wire == "":
-        raise PrismError.unresolved_tool_result()
-    return call.wire
-
-
-def _malformed_call(name: Any, arguments: Any) -> ToolCall | None:
-    """The call these stored arguments make when they could not be parsed, else ``None``."""
-    call = ToolCall(
-        "", name if isinstance(name, str) else "", ToolCall.storable_arguments(arguments)
-    )
-    return call if call.has_malformed_arguments() else None
-
-
-def _is_same_call(item: Mapping[str, Any], call: ToolCall, stored_malformed: bool) -> bool:
-    """Whether a replayed function_call IS this call: same name, same canonical arguments.
-
-    Arguments that cannot be parsed match only arguments that cannot either.
-    """
-    if item.get("name") != call.name:
-        return False
-    if call.has_malformed_arguments() or stored_malformed:
-        return call.has_malformed_arguments() and stored_malformed
-    expected = canonical.encode(call.decoded_arguments())
-    stored = item.get("arguments")
-    if not isinstance(stored, str):
-        return False
-    try:
-        decoded = ToolCall("", "", ToolCall.storable_arguments(stored)).decoded_arguments()
-        return canonical.encode(decoded) == expected
-    except (PrismError, TypeError, ValueError):
-        return False
-
-
-def _call_id_of(call: ToolCall) -> str:
-    """A call's result id, or its own id when it has none (stream and chat calls)."""
-    return call.result_id if call.result_id is not None else call.id
-
-
-def _function_call_item(call: ToolCall) -> dict[str, Any]:
-    """A function_call for a call this package sends itself.
-
-    A call with no result id (stream and Chat Completions calls) carries no
-    item id: its id is a call_id, not a Responses item id. An empty id is no
-    item id either.
-    """
-    item: dict[str, Any] = {}
-    if call.result_id is not None and call.id != "":
-        item["id"] = call.id
-    item["call_id"] = _call_id_of(call)
-    item["type"] = "function_call"
-    item["name"] = call.name
-    # A JSON STRING, not an object: the arguments are double-encoded on this
-    # API. Arguments that cannot be parsed go out as {} once answered;
-    # otherwise the request is refused.
-    item["arguments"] = (
-        "{}" if call.has_malformed_arguments() else canonical.encode(call.decoded_arguments())
-    )
-    return item
 
 
 def _map_user_message(message: UserMessage) -> dict[str, Any]:
@@ -362,36 +147,50 @@ def _map_document(document: Document) -> dict[str, Any]:
     }
 
 
-def _map_assistant_message(
-    message: AssistantMessage, mapped: list[dict[str, Any]], emitted: list[_Emitted]
-) -> None:
+def _map_assistant_message(message: AssistantMessage) -> list[dict[str, Any]]:
     replay = message.additional_content.get("output_items")
     if isinstance(replay, list) and replay:
-        _map_replayed_items(message, replay, mapped, emitted)
-        return
+        # The same replay every other path sends for unusable arguments.
+        return [
+            {
+                **item,
+                "arguments": _ToolCall(
+                    "", "", _ToolCall.storable_arguments(item.get("arguments"))
+                ).replayable_arguments_text(),
+            }
+            if item.get("type") == "function_call"
+            else item
+            for item in replayable_items(replay)
+        ]
+    mapped: list[dict[str, Any]] = []
 
-    for reasoning_id, calls in _group_by_reasoning_id(message.tool_calls):
-        if reasoning_id != "":
-            mapped.append(
-                {
-                    "type": "reasoning",
-                    "id": calls[0].reasoning_id,
-                    "summary": calls[0].reasoning_summary,
-                }
-            )
-
-        for call in calls:
-            item = _function_call_item(call)
-            mapped.append(item)
-            emitted.append(
-                _Emitted(
-                    item,
-                    True,
-                    call.id,
-                    _call_id_of(call),
-                    call if call.has_malformed_arguments() else None,
+    if message.tool_calls:
+        for reasoning_id, calls in _group_by_reasoning_id(message.tool_calls):
+            if reasoning_id != "":
+                mapped.append(
+                    {
+                        "type": "reasoning",
+                        "id": calls[0].reasoning_id,
+                        "summary": calls[0].reasoning_summary,
+                    }
                 )
-            )
+
+            for call in calls:
+                mapped.append(
+                    {
+                        # A call from a stream or from chat completions has its
+                        # call_id as its id, and no item id. An app may have
+                        # stored that id as its result id too.
+                        **({} if call.result_id in (None, call.id) else {"id": call.id}),
+                        "call_id": _call_id_of(call),
+                        "type": "function_call",
+                        "name": call.name,
+                        # A JSON STRING, not an object: the arguments are
+                        # double-encoded on this API. Missing that produces a
+                        # request OpenAI accepts and misreads.
+                        "arguments": canonical.encode(call.decoded_arguments() or {}),
+                    }
+                )
 
     # An assistant turn that carries only tool calls contributes no item at all.
     # An empty output_text part is rejected by OpenAI.
@@ -403,109 +202,24 @@ def _map_assistant_message(
             }
         )
 
+    return mapped
 
-def _map_replayed_items(
-    message: AssistantMessage,
-    replay: list[Any],
-    mapped: list[dict[str, Any]],
-    emitted: list[_Emitted],
-) -> None:
-    """Stored output items, as stored, then every call they do not hold.
 
-    A stored function_call holds a call only when it IS that call (same name,
-    same canonical arguments). A call with a result id is held by the item whose
-    call_id is that result id; a call with none, among the items left, first by
-    one whose call_id is its id (as the stream stores it), then by one whose
-    item id is its id. Each item holds one call at most. A call no item holds
-    goes after the items, so every output that follows has its function_call.
+def _call_id_of(call: ToolCall) -> str | None:
+    """The ``call_id`` a call is sent under: its result id, or its own id without one."""
+    return call.result_id if call.result_id is not None else call.id or None
 
-    :raises PrismError: ``unreplayable_stored_content``, ``invalid_tool_call_id``
-    """
-    malformed_stored: dict[int, ToolCall] = {}
-    stored = replayable_items(replay)
-    refuse_ambiguous_stored_content(stored)
-    replayed: list[dict[str, Any]] = []
-    for item in stored:
-        if item.get("type") != "function_call":
-            replayed.append(item)
-            continue
-        # Sent and answered under its call_id, so one that is not well-formed
-        # text cannot be sent or paired as stored: refused, not guessed at.
-        if not is_well_formed_id(item.get("call_id")):
-            raise PrismError.invalid_tool_call_id()
-        item_id = item.get("id")
-        if isinstance(item_id, str) and not is_well_formed_id(item_id):
-            raise PrismError.invalid_tool_call_id()
-        # An item id that is not a non-empty string is no item id: left out.
-        base = (
-            item
-            if isinstance(item_id, str) and item_id != ""
-            else {key: value for key, value in item.items() if key != "id"}
-        )
-        malformed = _malformed_call(item.get("name"), item.get("arguments"))
-        out = {
-            **base,
-            "arguments": "{}"
-            if malformed is not None
-            else ToolCall(
-                "", "", ToolCall.storable_arguments(item.get("arguments"))
-            ).replayable_arguments_text(),
-        }
-        if malformed is not None:
-            malformed_stored[id(out)] = malformed
-        replayed.append(out)
-    mapped.extend(replayed)
 
-    unclaimed = [item for item in replayed if item.get("type") == "function_call"]
-    held: dict[int, dict[str, Any]] = {}
+def _call_ids_by_id(calls: Sequence[ToolCall]) -> dict[str, str | None]:
+    """The ``call_id`` of each call of a turn, by its id; ``None`` where two calls differ."""
+    found: dict[str, str | None] = {}
 
-    def claim(at: int, call: ToolCall, key: str, value: Any) -> None:
-        """The first unclaimed item whose ``key`` is ``value`` and which IS ``call``."""
-        for index, item in enumerate(unclaimed):
-            call_id = item.get("call_id")
-            if (
-                isinstance(call_id, str)
-                and call_id != ""
-                and item.get(key) == value
-                and _is_same_call(item, call, id(item) in malformed_stored)
-            ):
-                held[at] = unclaimed.pop(index)
-                return
+    for call in calls or ():
+        if isinstance(call, ToolCall) and isinstance(call.id, str) and call.id != "":
+            call_id = _call_id_of(call)
+            found[call.id] = call_id if found.get(call.id, call_id) == call_id else None
 
-    calls = message.tool_calls
-    # Each pass runs over every call before the next starts.
-    for at, call in enumerate(calls):
-        if call.result_id is not None:
-            claim(at, call, "call_id", call.result_id)
-    for at, call in enumerate(calls):
-        if call.result_id is None:
-            claim(at, call, "call_id", call.id)
-    for at, call in enumerate(calls):
-        if call.result_id is None and at not in held:
-            claim(at, call, "id", call.id)
-
-    for item in unclaimed:
-        emitted.append(
-            _Emitted(item, False, None, item.get("call_id"), malformed_stored.get(id(item)))
-        )
-    for at, item in held.items():
-        emitted.append(
-            _Emitted(item, True, calls[at].id, item.get("call_id"), malformed_stored.get(id(item)))
-        )
-    for at, call in enumerate(calls):
-        if at in held:
-            continue
-        appended = _function_call_item(call)
-        mapped.append(appended)
-        emitted.append(
-            _Emitted(
-                appended,
-                True,
-                call.id,
-                _call_id_of(call),
-                call if call.has_malformed_arguments() else None,
-            )
-        )
+    return found
 
 
 def _group_by_reasoning_id(calls: Sequence[ToolCall]) -> list[tuple[str, list[ToolCall]]]:
@@ -518,13 +232,36 @@ def _group_by_reasoning_id(calls: Sequence[ToolCall]) -> list[tuple[str, list[To
     return list(groups.items())
 
 
-def _stringify_output(output: Any) -> str:
-    """A string result passes through untouched rather than being re-encoded."""
-    if isinstance(output, str):
-        return output
-    if isinstance(output, (list, dict)):
-        return canonical.encode(output)
-    return strval(output)
+def _map_tool_result_message(
+    message: ToolResultMessage, call_ids: Mapping[str, str | None]
+) -> list[dict[str, Any]]:
+    mapped: list[dict[str, Any]] = []
+
+    for result in message.tool_results:
+        output = result.result
+
+        if isinstance(output, str):
+            # A string result passes through untouched rather than being
+            # re-encoded as a JSON string.
+            payload = output
+        elif isinstance(output, (list, dict)):
+            payload = canonical.encode(output)
+        else:
+            payload = strval(output)
+
+        mapped.append(
+            {
+                "type": "function_call_output",
+                # Keyed by the RESULT id, not the tool call id. A result that
+                # has none takes the call_id its call was sent under.
+                "call_id": result.tool_call_result_id
+                if result.tool_call_result_id is not None
+                else call_ids.get(result.tool_call_id),
+                "output": payload,
+            }
+        )
+
+    return mapped
 
 
 # ---------------------------------------------------------------------------
