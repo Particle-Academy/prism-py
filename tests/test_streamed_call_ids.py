@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -195,6 +196,33 @@ def test_a_call_with_a_result_id_keeps_its_item_id() -> None:
         QUESTION,
         {"id": "fc_1", **function_call(1, "Paris")},
         output("call_1", "sunny 1"),
+    ]
+
+
+@pytest.mark.parametrize("entry", ["text", "stream"])
+@pytest.mark.parametrize("cities", [["Paris"], ["Paris", "Rome"]], ids=["one", "two"])
+def test_a_call_whose_result_id_is_its_own_id_has_no_item_id(cities: list[str], entry: str) -> None:
+    # An app may have stored a streamed call with its id as the result id too.
+    streamed_calls = streamed([received(at, city) for at, city in enumerate(cities, 1)])
+    calls = [replace(call, result_id=call.id) for call in streamed_calls]
+
+    assert sent_input(answered(calls), entry) == [
+        QUESTION,
+        *(function_call(at, city) for at, city in enumerate(cities, 1)),
+        *(output(f"call_{at}", f"sunny {at}") for at, _ in enumerate(cities, 1)),
+    ]
+
+
+def test_an_item_id_is_sent_for_the_call_that_has_one_and_not_for_the_other() -> None:
+    whole = ToolCall("fc_1", "weather", {"city": "Paris"}, "call_1")
+    own = ToolCall("call_2", "weather", {"city": "Rome"}, "call_2")
+
+    assert sent_input(answered([whole, own])) == [
+        QUESTION,
+        {"id": "fc_1", **function_call(1, "Paris")},
+        function_call(2, "Rome"),
+        output("call_1", "sunny 1"),
+        output("call_2", "sunny 2"),
     ]
 
 
