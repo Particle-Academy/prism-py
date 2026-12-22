@@ -93,7 +93,7 @@ def sent_input(
     with pytest.raises(RequestRecordedError):
         if entry == "structured":
             schema = ObjectSchema("a", "a", (StringSchema("a", "a"),), ("a",))
-            structured = Prism.structured().using("openai", "m", config).with_schema(schema)
+            structured: Any = Prism.structured().with_schema(schema).using("openai", "m", config)
             structured.with_messages(messages).as_structured()
         else:
             text = Prism.text().using("openai", "m", config).with_messages(messages)
@@ -168,7 +168,7 @@ def test_a_conversation_stored_before_goes_on_as_stored() -> None:
         "additional_content": {},
         "tool_approval_requests": [],
     }
-    result = {
+    result: dict[str, Any] = {
         "tool_call_id": "call_1",
         "tool_name": "weather",
         "args": {},
@@ -176,7 +176,7 @@ def test_a_conversation_stored_before_goes_on_as_stored() -> None:
         "tool_call_result_id": None,
         "artifacts": [],
     }
-    stored = [
+    stored: list[dict[str, Any]] = [
         record,
         {"type": "tool_result", "tool_results": [result], "tool_approval_responses": []},
     ]
