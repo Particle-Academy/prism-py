@@ -208,7 +208,8 @@ def conversation() -> list[Any]:
         UserMessage(
             "What is the weather in Paris?", [Image.from_url("https://example.test/a.png")]
         ),
-        AssistantMessage("", [ToolCall("call_1", "get_weather", '{"city": "Paris"}')]),
+        # The text is sent as written; the recorded body holds it compact.
+        AssistantMessage("", [ToolCall("call_1", "get_weather", '{"city":"Paris"}')]),
         ToolResultMessage([ToolResult("call_1", "get_weather", {"city": "Paris"}, "Sunny, 21C")]),
         AssistantMessage("It is sunny."),
         UserMessage("And tomorrow?"),

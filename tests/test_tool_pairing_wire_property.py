@@ -15,9 +15,11 @@ Anthropic, judging a result by the id it names:
   - no two tool_use blocks, and no two tool_results, share an id;
   - each tool_result goes out under the id its result names, and when a call of
     the request has that id, the tool_use sent under it has the name and input
-    of such a call (never a stored decoy's);
+    of such a call (never a stored entry under another name);
   - no call (by id, name and input) and no result is dropped.
-Both: every function_call or tool_use sent with ``{}`` (no valid argument drawn
+Both: the unanswered calls sent, counted by arguments, never outnumber the
+tool calls made with those arguments, so stored content never carries a call of
+its own; every function_call or tool_use sent with ``{}`` (no valid argument drawn
 here is ``{}``) has an output or tool_result under its id after it; user
 attributes that would rewrite the message are refused with
 ``reserved_message_attribute``; a well-formed conversation is never refused.
@@ -40,15 +42,77 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+import pytest
 from tests.replay_wire import send
 
 from prism.value_objects import ToolCall, ToolResult
 from prism.value_objects.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
 
 DEFAULT_SEED = 99
-DEFAULT_EXAMPLES = 300
+DEFAULT_EXAMPLES = 400
+#: Pinned seeds: the fixed seeds CI runs, bounded.
+CI_SEEDS = (99, 2026, 12345, 7)
 
 _T = TypeVar("_T")
+
+
+def _every_reserved_attribute_is_refused(providers: Sequence[str]) -> None:
+    """Each reserved attribute, sent on its own, is refused before sending."""
+    for provider in providers:
+        for attributes in INJECTIONS:
+            out = send(provider, [UserMessage("q", [], dict(attributes)), UserMessage("end")])
+            assert (out.refused, out.requests) == ("reserved_message_attribute", 0), (
+                provider,
+                attributes,
+            )
+
+
+def _canonical(value: Any) -> str:
+    """Arguments as compared on the wire: decoded when sent as JSON text, as sorted JSON."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return "raw:" + value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _unanswered_beyond_made(provider: str, messages: Sequence[Message], body: Any) -> list[str]:
+    """The arguments under which more unanswered calls were sent than tool calls made.
+
+    Reads only the messages handed in and the body sent. A tool call whose
+    arguments are not a mapping may go out as ``{}``, so it counts for that too.
+    """
+    made: dict[str, int] = {}
+    for message in messages:
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                ways = {_canonical(call.arguments)}
+                if not isinstance(call.arguments, dict):
+                    ways.add(_canonical({}))
+                for args in ways:
+                    made[args] = made.get(args, 0) + 1
+    calls: list[tuple[Any, str]] = []
+    answered: set[Any] = set()
+    if provider == "openai":
+        for item in body.get("input", []):
+            if item.get("type") == "function_call":
+                calls.append((item.get("call_id"), _canonical(item.get("arguments"))))
+            elif item.get("type") == "function_call_output":
+                answered.add(item.get("call_id"))
+    else:
+        for turn in body.get("messages", []):
+            content = turn.get("content")
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_use":
+                    calls.append((block.get("id"), _canonical(block.get("input"))))
+                elif block.get("type") == "tool_result":
+                    answered.add(block.get("tool_use_id"))
+    sent: dict[str, int] = {}
+    for call_id, args in calls:
+        if call_id not in answered:
+            sent[args] = sent.get(args, 0) + 1
+    return [args for args, n in sent.items() if n > made.get(args, 0)]
 
 
 def _setting(name: str, fallback: int) -> int:
@@ -130,9 +194,19 @@ def _text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
-    seed = _setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)
-    examples = _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES)
+def _seeds() -> list[int]:
+    """The seed set when given, else every CI seed."""
+    if os.environ.get("PRISM_WIRE_PROPERTY_SEED", "") != "":
+        return [_setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)]
+    return list(CI_SEEDS)
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_openai_and_anthropic_pair_every_result_with_its_own_call(seed: int) -> None:
+    _pair_every_result(seed, _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES))
+
+
+def _pair_every_result(seed: int, examples: int) -> None:
     draw = _Draw(seed)
     rnd, pick = draw.rnd, draw.pick
     stats = dict(
@@ -270,7 +344,7 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                 if not clean and rnd() < 0.5:
                     target = pick(calls)
                     kind = pick(["input", "name", "id", "malformed"])
-                    decoy_input = {"d": 2} if target.malformed else target.args
+                    stray_input = {"d": 2} if target.malformed else target.args
                     if kind == "malformed":
                         stored_malformed = True
                     if kind == "input":
@@ -288,7 +362,7 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                                 "type": "tool_use",
                                 "id": target.call.id,
                                 "name": "other",
-                                "input": decoy_input,
+                                "input": stray_input,
                             }
                         )
                     elif kind == "id":
@@ -297,7 +371,7 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                                 "type": "tool_use",
                                 "id": pick([*POOL, fresh("toolu_")]),
                                 "name": target.name,
-                                "input": decoy_input,
+                                "input": stray_input,
                             }
                         )
                     else:
@@ -354,19 +428,39 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         at = f"conversation {i} (replay: PRISM_WIRE_PROPERTY_SEED={seed} PRISM_WIRE_PROPERTY_EXAMPLES={i + 1})"
 
         def is_call(name: Any, args: str, drawn: _Drawn) -> bool:
-            return name == drawn.name and args == _text(drawn.args)
+            # A call on the wire: its arguments, under its own name or, when
+            # stored content with its id and arguments holds it, the stored
+            # name, since a tie never looks at names. A call whose arguments
+            # cannot be read is held only by its exact record, so it goes out
+            # under its own name.
+            if drawn.malformed:
+                return name == drawn.name and args == _text(drawn.args)
+            return args == _text(drawn.args)
+
+        def unusable(call_id: Any, result_id: Any, responses: bool) -> bool:
+            # An empty id is no id: a call or result with no usable id must be
+            # refused. On Responses an empty id is usable through a result id.
+            return result_id == "" or (call_id == "" and not (responses and result_id is not None))
+
+        def empty_id_on(
+            responses: bool, all_calls: list[_Drawn] = all_calls, truth: list[_Truth] = truth
+        ) -> bool:
+            return any(unusable(d.call.id, d.call.result_id, responses) for d in all_calls) or any(
+                unusable(t.tool_call_id, t.result_id, responses) for t in truth
+            )
 
         def named_by(t: _Truth, all_calls: list[_Drawn] = all_calls) -> list[_Drawn]:
             named = [d for d in all_calls if d.call.id == t.tool_call_id]
-            if t.result_id is None:
-                return named
+            if t.result_id is None or t.result_id == "":
+                # An empty id is no id: alone it names nothing.
+                return named if t.tool_call_id != "" else []
             narrowed = [
                 d
                 for d in named
                 if t.result_id
                 in (d.call.result_id, d.call.id, d.stored_call_id if d.stored else None)
             ]
-            return narrowed or named
+            return narrowed or (named if t.tool_call_id != "" else [])
 
         for provider in ("openai", "anthropic"):
             out = send(provider, messages)
@@ -387,9 +481,14 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                     )
                 continue
             assert out.body is not None
+            if empty_id_on(provider == "openai"):
+                fails.append(f"{at} {provider}: sent although a call or result has no usable id")
+                continue
             stats["sent"] += 1
             if clean:
                 stats["clean_sent"] += 1
+            for args in _unanswered_beyond_made(provider, messages, out.body):
+                fails.append(f"{at} {provider}: an unanswered call {args} no tool call made")
             if stored_malformed:
                 stats["stored_malformed_sent"] += 1
             if provider == "openai":
@@ -417,13 +516,46 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                         continue
                     named = named_by(answers)
                     if not named:
-                        if under is not None:
+                        # It may answer a stored item that holds no call, never
+                        # a call. A stored item with malformed arguments goes
+                        # out with {}, as a malformed call does, so the two are
+                        # not told apart here.
+                        stand_in = under is not None and args_of(under) == "{}" and stored_malformed
+                        # Or a call its result id names by call id.
+                        by_result_id = under is not None and (
+                            under.get("call_id") == answers.result_id
+                            or any(
+                                is_call(under.get("name"), args_of(under), d)
+                                and answers.result_id
+                                in (
+                                    d.call.result_id or d.call.id,
+                                    d.stored_call_id if d.stored else None,
+                                )
+                                for d in all_calls
+                            )
+                        )
+                        if (
+                            under is not None
+                            and not stand_in
+                            and not by_result_id
+                            and any(
+                                is_call(under.get("name"), args_of(under), d) for d in all_calls
+                            )
+                        ):
                             fails.append(
                                 f"{at} openai: {output['output']}, naming no call, sent under {under}"
                             )
                         continue
                     if under is None:
                         fails.append(f"{at} openai: {output['output']} sent under no function_call")
+                        continue
+                    # A stray result may answer a stored item that holds no
+                    # call; a result of a call never.
+                    # (A stand-in goes out with {}, as a malformed call does.)
+                    stray = not any(
+                        is_call(under.get("name"), args_of(under), d) for d in all_calls
+                    ) or (args_of(under) == "{}" and stored_malformed)
+                    if stray and answers.content.startswith("stray "):
                         continue
                     if not any(is_call(under.get("name"), args_of(under), d) for d in named):
                         fails.append(
@@ -463,15 +595,24 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                     if answers is None:
                         fails.append(f"{at} anthropic: a tool_result no result produced")
                         continue
-                    if result["tool_use_id"] != answers.tool_call_id:
-                        fails.append(
-                            f"{at} anthropic: {result['content']} sent under another id than it names"
-                        )
-                        continue
                     named = [d for d in all_calls if d.call.id == answers.tool_call_id]
                     if not named:
+                        # A result naming no call goes out under the id it names;
+                        # any other under the wire id its call was given.
+                        if result["tool_use_id"] != answers.tool_call_id:
+                            fails.append(
+                                f"{at} anthropic: {result['content']}, naming no call, sent under another id than it names"
+                            )
                         continue
                     use = next((b for b in uses if b.get("id") == result["tool_use_id"]), None)
+                    # A stray result may answer a stored block that holds no
+                    # call (it sent under one of the id's wire ids, in order);
+                    # a result of a call never.
+                    stray = use is not None and not any(
+                        is_call(use.get("name"), _text(use.get("input")), d) for d in all_calls
+                    )
+                    if stray and answers.content.startswith("stray "):
+                        continue
                     if use is None or not any(
                         is_call(use.get("name"), _text(use.get("input")), d) for d in named
                     ):
@@ -479,11 +620,7 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
                             f"{at} anthropic: {result['content']} paired with {use}, not a call with the id it names"
                         )
                 for drawn in all_calls:
-                    if not any(
-                        b.get("id") == drawn.call.id
-                        and is_call(b.get("name"), _text(b.get("input")), drawn)
-                        for b in uses
-                    ):
+                    if not any(is_call(b.get("name"), _text(b.get("input")), drawn) for b in uses):
                         fails.append(f"{at} anthropic: a call was dropped")
                 for t in truth:
                     if not any(r["content"] == t.content for r in tool_results):
@@ -505,12 +642,30 @@ def test_openai_and_anthropic_pair_every_result_with_its_own_call() -> None:
         assert stats["clean_sent"] > examples / 4, stats
         assert stats["stored_malformed_sent"] > 0, stats
         assert stats["stored_malformed_refused"] > 0, stats
-        assert stats["injected_refused"] > 0, stats
+    # Drawn reserved attributes are rare enough that a seed may draw none: every one is
+    # also sent on its own, so the refusal is covered whatever the seed.
+    _every_reserved_attribute_is_refused(("openai", "anthropic"))
 
 
-def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
-    seed = _setting("PRISM_WIRE_PROPERTY_SEED", DEFAULT_SEED)
-    examples = _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES)
+@pytest.mark.parametrize(
+    ("seed", "conversation"),
+    [(2026, 185), (2026, 323), (12345, 379)],
+    ids=["2026-185", "2026-323", "12345-379"],
+)
+def test_a_seed_holds_through_a_conversation_it_once_failed(seed: int, conversation: int) -> None:
+    """Pinned seeds, whatever seeds CI runs. 2026/185: a result carrying
+    arguments under a stored block whose own cannot be read is refused.
+    2026/323 and 12345/379: a surplus result under a stored block holding no
+    call that shares its id with a call is refused."""
+    _pair_every_result(seed, conversation + 1)
+
+
+@pytest.mark.parametrize("seed", _seeds())
+def test_mistral_and_chat_completions_pair_turn_by_turn(seed: int) -> None:
+    _turn_by_turn(seed, _setting("PRISM_WIRE_PROPERTY_EXAMPLES", DEFAULT_EXAMPLES))
+
+
+def _turn_by_turn(seed: int, examples: int) -> None:
     draw = _Draw((seed ^ 0x9E3779B9) & 0xFFFFFFFF)
     rnd = draw.rnd
     turn_ids = ["call_0", "call_1", "call_2", ""]
@@ -531,7 +686,7 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
         turns: list[dict[str, list[tuple[str, ...]]]] = []
         must_refuse = injected = ambiguous_malformed = malformed_answered = repeated_in_turn = (
             has_result_ids
-        ) = False
+        ) = unanswered = False
         for step in range(1 + int(rnd() * 3)):
             count = 1 + int(rnd() * 3)
             if rnd() < 0.3:
@@ -540,7 +695,11 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 ids = draw.shuffle(list(turn_ids))[:count]
             if len(set(ids)) < len(ids):
                 repeated_in_turn = True
-            turn: dict[str, list[tuple[str, ...]]] = {"calls": [], "results": []}
+            turn: dict[str, list[tuple[str, ...]]] = {
+                "ids": [(x,) for x in ids],
+                "calls": [],
+                "results": [],
+            }
             calls: list[ToolCall] = []
             results: list[ToolResult] = []
             drawn: list[tuple[str, bool, bool]] = []
@@ -567,21 +726,104 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                             call_id, name, {} if malformed else args, content, result_id or None
                         )
                     )
-                    turn["results"].append((call_id, content))
+            # A non-empty id with results in its turn, but fewer than its
+            # calls there: which call each answers cannot be known.
+            for call_id in set(ids):
+                k_calls = sum(1 for other in drawn if other[0] == call_id)
+                r_calls = sum(1 for other in drawn if other[0] == call_id and other[2])
+                if call_id != "" and 0 < r_calls < k_calls:
+                    must_refuse = True
+                    if any(other[0] == call_id and other[1] for other in drawn):
+                        ambiguous_malformed = True
+                # A call nothing answers is refused once every other check passed.
+                if call_id != "" and r_calls == 0:
+                    unanswered = True
             for call_id, malformed, _ in drawn:
                 if not malformed:
                     continue
                 shared = sum(1 for other in drawn if other[0] == call_id) > 1
                 named = any(other[0] == call_id and other[2] for other in drawn)
-                if shared or not named:
+                if call_id == "":
+                    reached = named and not shared
+                else:
+                    reached = sum(1 for o in drawn if o[0] == call_id and o[2]) == sum(
+                        1 for o in drawn if o[0] == call_id
+                    )
+                if not reached:
                     must_refuse = True
-                if shared and named:
+                if shared and named and call_id == "":
                     ambiguous_malformed = True
-                if not shared and named:
+                if reached:
                     malformed_answered = True
             messages.append(AssistantMessage("", calls))
-            if results:
-                messages.append(ToolResultMessage(draw.shuffle(results)))
+            results = draw.shuffle(results)
+            # Now and then the step's results are split over two tool-result
+            # messages: they are placed together, as one step, all the same.
+            cut = (
+                1 + int(rnd() * (len(results) - 1))
+                if len(results) > 1 and rnd() < 0.4
+                else len(results)
+            )
+            if cut > 0:
+                messages.append(ToolResultMessage(results[:cut]))
+            if cut < len(results):
+                messages.append(ToolResultMessage(results[cut:]))
+            # Where ids repeat in the turn, each result goes to the turn's only
+            # call with its id, or else to the next call, in order, with its id
+            # and tool name that no earlier such result took; when one finds no
+            # call so, the results go as the tool-result messages carry them.
+            fill: dict[str, int] = {}
+            places: list[int] = []
+            placed = len(set(ids)) != len(ids)
+            for result in results if placed else []:
+                same_id = [k for k, call in enumerate(calls) if call.id == result.tool_call_id]
+                group = (
+                    same_id
+                    if len(same_id) == 1
+                    else [
+                        k
+                        for k in same_id
+                        if result.tool_name != "" and calls[k].name == result.tool_name
+                    ]
+                )
+                key = (
+                    result.tool_call_id
+                    if len(same_id) == 1
+                    else f"{result.tool_call_id}/{result.tool_name}"
+                )
+                nth = fill.get(key, 0)
+                fill[key] = nth + 1
+                if nth >= len(group):
+                    placed = False
+                    break
+                places.append(group[nth])
+            sent_results = (
+                [r for _p, r in sorted(zip(places, results, strict=True), key=lambda e: e[0])]
+                if placed
+                else results
+            )
+            turn["results"] = [(r.tool_call_id, str(r.result)) for r in sent_results]
+            # Results naming an id several calls share take them strictly in
+            # order; one whose own name or arguments are another call's is
+            # refused, as the wire could not say which call it answers.
+            for call_id in set(ids):
+                if call_id == "":
+                    continue
+                own = [call for call in calls if call.id == call_id]
+                answering = [r for r in sent_results if r.tool_call_id == call_id]
+                if len(own) < 2 or len(answering) != len(own):
+                    continue
+                for nth, result in enumerate(answering):
+                    call = own[nth]
+                    position = next(k for k, c in enumerate(calls) if c is call)
+                    result_args = _text(result.args)
+                    # Only absent or {} arguments make no claim: concrete ones
+                    # contradict a call whose own cannot be read.
+                    if result.tool_name != call.name or (
+                        result_args != "{}"
+                        and (drawn[position][1] or result_args != _text(call.arguments))
+                    ):
+                        must_refuse = True
             inject = rnd() < 0.05
             injected = injected or inject
             messages.append(
@@ -602,18 +844,34 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                         f"{at} {provider}: attributes rewriting a message were not refused"
                     )
                 continue
+            # An empty id is no id: a call carrying one is refused as such, first.
+            empty_id = any(("",) in turn["ids"] for turn in turns)
             if out.refused is not None:
                 stats["refused"] += 1
                 if out.requests > 0:
                     fails.append(f"{at} {provider}: refused after sending")
-                if not must_refuse or out.refused != "malformed_tool_call_arguments":
+                if empty_id:
+                    if out.refused != "invalid_tool_call_id":
+                        fails.append(f"{at} {provider}: an empty id refused with {out.refused}")
+                    continue
+                if must_refuse:
+                    expected_codes: tuple[str, ...] = (
+                        "malformed_tool_call_arguments",
+                        "duplicate_tool_call_id",
+                    )
+                else:
+                    expected_codes = ("unreplayable_stored_content",) if unanswered else ()
+                if out.refused not in expected_codes:
                     fails.append(
-                        f"{at} {provider}: refused with {out.refused}, though every malformed call is answered on the wire"
+                        f"{at} {provider}: refused with {out.refused}, though nothing in it must be"
                     )
                 elif ambiguous_malformed:
                     stats["ambiguous_malformed_refused"] += 1
                 continue
             assert out.body is not None
+            if empty_id:
+                fails.append(f"{at} {provider}: sent although a call carries an empty id")
+                continue
             stats["sent"] += 1
             if malformed_answered:
                 stats["malformed_answered_sent"] += 1
@@ -621,9 +879,9 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
                 stats["repeated_in_turn_sent"] += 1
             if has_result_ids:
                 stats["result_ids_sent"] += 1
-            if must_refuse:
+            if must_refuse or unanswered:
                 fails.append(
-                    f"{at} {provider}: sent although a malformed call the wire does not show answered is in it"
+                    f"{at} {provider}: sent although it holds a malformed call no result reaches, an id with fewer results than calls, or a call no result answers"
                 )
                 continue
             sent_turns: list[dict[str, list[tuple[str, ...]]]] = []
@@ -651,13 +909,35 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
             if len(sent_turns) != len(turns):
                 fails.append(f"{at} {provider}: {len(sent_turns)} turns sent for {len(turns)}")
                 continue
+            sent_ids = [row[0] for t in sent_turns for row in t["calls"] if row[0] != ""]
+            if len(set(sent_ids)) != len(sent_ids):
+                fails.append(f"{at} {provider}: two calls sent under one id")
             for index, turn in enumerate(turns):
                 got = sent_turns[index]
-                for part in ("calls", "results"):
-                    if sorted(got[part]) != sorted(turn[part]):
-                        fails.append(
-                            f"{at} {provider}: turn {index} {part} {sorted(got[part])}, expected {sorted(turn[part])}"
-                        )
+                shape = [row[1:] for row in got["calls"]]
+                if shape != [row[1:] for row in turn["calls"]]:
+                    fails.append(
+                        f"{at} {provider}: turn {index} calls {got['calls']}, expected {turn['calls']}"
+                    )
+                    continue
+                # The n-th result naming an id reaches the n-th call of the turn with it.
+                taken: dict[str, int] = {}
+                expected: list[tuple[str, ...]] = []
+                turn_ids = [row[0] for row in turn["ids"]]
+                for call_id, content in turn["results"]:
+                    nth = taken.get(call_id, 0)
+                    taken[call_id] = nth + 1
+                    positions = [k for k, each in enumerate(turn_ids) if each == call_id]
+                    wire = (
+                        call_id
+                        if nth >= len(positions) or call_id == ""
+                        else got["calls"][positions[nth]][0]
+                    )
+                    expected.append((wire, content))
+                if got["results"] != expected:
+                    fails.append(
+                        f"{at} {provider}: turn {index} results {got['results']}, expected {expected}"
+                    )
 
     assert fails[:10] == []
     if examples >= DEFAULT_EXAMPLES:
@@ -666,4 +946,4 @@ def test_mistral_and_chat_completions_pair_turn_by_turn() -> None:
         assert stats["repeated_in_turn_sent"] > 0, stats
         assert stats["ambiguous_malformed_refused"] > 0, stats
         assert stats["result_ids_sent"] > examples / 4, stats
-        assert stats["injected_refused"] > 0, stats
+    _every_reserved_attribute_is_refused(("mistral", "chat_completions"))

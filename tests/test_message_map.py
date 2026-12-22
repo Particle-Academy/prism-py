@@ -72,13 +72,19 @@ def test_assistant_message_with_empty_content_emits_no_assistant_item() -> None:
     assert map_messages([AssistantMessage("")]) == []
 
 
+def _answer(tool_call_id: str, result_id: str | None) -> ToolResultMessage:
+    return ToolResultMessage(
+        [ToolResult(tool_call_id, "", {}, "ok", tool_call_result_id=result_id)]
+    )
+
+
 def test_tool_calls_expand_into_their_own_top_level_items() -> None:
     message = AssistantMessage(
         "",
         [ToolCall(id="fc_1", name="weather", arguments={"city": "Paris"}, result_id="call_1")],
     )
 
-    assert map_messages([message]) == [
+    assert map_messages([message, _answer("fc_1", "call_1")])[:1] == [
         {
             "id": "fc_1",
             "call_id": "call_1",
@@ -90,19 +96,30 @@ def test_tool_calls_expand_into_their_own_top_level_items() -> None:
     ]
 
 
-def test_tool_call_arguments_are_re_encoded_as_a_json_string() -> None:
+def test_tool_call_arguments_text_is_sent_as_written() -> None:
     message = AssistantMessage(
         "",
         [ToolCall(id="fc_1", name="w", arguments='{"city": "Paris"}', result_id="call_1")],
     )
 
-    assert map_messages([message])[0]["arguments"] == '{"city":"Paris"}'
+    assert map_messages([message, _answer("fc_1", "call_1")])[0]["arguments"] == '{"city": "Paris"}'
 
 
 def test_tool_calls_with_no_arguments_send_an_empty_object() -> None:
     message = AssistantMessage("", [ToolCall(id="fc_1", name="ping", arguments={})])
 
-    assert map_messages([message])[0]["arguments"] == "{}"
+    assert map_messages([message, _answer("fc_1", None)])[0]["arguments"] == "{}"
+
+
+def test_a_tool_call_no_result_answers_is_refused() -> None:
+    message = AssistantMessage(
+        "", [ToolCall(id="fc_1", name="weather", arguments={"city": "Paris"}, result_id="call_1")]
+    )
+
+    with pytest.raises(PrismError) as raised:
+        map_messages([UserMessage("hi"), message])
+
+    assert raised.value.code == "unreplayable_stored_content"
 
 
 def test_malformed_tool_call_arguments_fail_at_mapping_time() -> None:
@@ -129,7 +146,7 @@ def test_a_reasoning_id_emits_its_own_item_ahead_of_the_calls() -> None:
         ],
     )
 
-    mapped = map_messages([message])
+    mapped = map_messages([message, _answer("fc_1", "call_1")])
 
     assert mapped[0] == {
         "type": "reasoning",
@@ -152,9 +169,19 @@ def test_tool_result_is_keyed_by_the_result_id_not_the_call_id() -> None:
         ]
     )
 
-    assert map_messages([message]) == [
+    # Results alone answer the response a request continues.
+    assert map_messages([message], continues_response=True) == [
         {"type": "function_call_output", "call_id": "call_1", "output": "sunny"}
     ]
+
+
+def test_a_result_naming_no_call_is_refused_unless_it_continues_a_response() -> None:
+    message = ToolResultMessage([ToolResult("fc_1", "t", {}, "ok", tool_call_result_id="call_1")])
+
+    with pytest.raises(PrismError) as raised:
+        map_messages([message])
+
+    assert raised.value.code == "unreplayable_stored_content"
 
 
 def test_a_string_tool_result_passes_through_untouched() -> None:
@@ -162,7 +189,7 @@ def test_a_string_tool_result_passes_through_untouched() -> None:
         [ToolResult("fc_1", "t", {}, "plain text", tool_call_result_id="call_1")]
     )
 
-    assert map_messages([message])[0]["output"] == "plain text"
+    assert map_messages([message], continues_response=True)[0]["output"] == "plain text"
 
 
 def test_a_structured_tool_result_is_encoded_as_json() -> None:
@@ -170,13 +197,13 @@ def test_a_structured_tool_result_is_encoded_as_json() -> None:
         [ToolResult("fc_1", "t", {}, {"a": 1}, tool_call_result_id="call_1")]
     )
 
-    assert map_messages([message])[0]["output"] == '{"a":1}'
+    assert map_messages([message], continues_response=True)[0]["output"] == '{"a":1}'
 
 
 def test_a_numeric_tool_result_is_stringified() -> None:
     message = ToolResultMessage([ToolResult("fc_1", "t", {}, 42, tool_call_result_id="call_1")])
 
-    assert map_messages([message])[0]["output"] == "42"
+    assert map_messages([message], continues_response=True)[0]["output"] == "42"
 
 
 def test_an_unknown_message_type_is_refused_with_a_code() -> None:

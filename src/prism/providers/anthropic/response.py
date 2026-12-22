@@ -10,6 +10,7 @@ from prism.enums import FinishReason
 from prism.errors import PrismError
 from prism.providers.anthropic.maps import map_finish_reason, map_tool_calls
 from prism.providers.anthropic.replay import response_content_blocks, thinking_blocks
+from prism.providers.received_calls import refuse_repeated_received_ids
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
@@ -35,6 +36,11 @@ def parse_text_response(
     ``finish_reason`` set, matching the reference; see the note in the body.
     """
     _validate(raw_body)
+    refuse_repeated_received_ids(
+        block.get("id")
+        for block in data_get(raw_body, "content", []) or []
+        if isinstance(block, Mapping) and _is_call(block.get("type"))
+    )
 
     finish_reason = map_finish_reason(raw_body)
 
@@ -67,6 +73,11 @@ def parse_text_response(
     builder.add_step(_build_step(raw_body, request, finish_reason, rate_limits))
 
     return builder.to_response()
+
+
+def _is_call(kind: Any) -> bool:
+    """A call block: ``tool_use``, or a provider's own ``*_tool_use``."""
+    return isinstance(kind, str) and (kind == "tool_use" or kind.endswith("_tool_use"))
 
 
 def _validate(data: Mapping[str, Any]) -> None:

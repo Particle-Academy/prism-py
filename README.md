@@ -79,6 +79,28 @@ required (and nullable if needed), or turn strict off. Anthropic retains declare
 optional fields. Nested schemas remain exactly as declared: callers must make
 those schemas valid for their provider. Mistral's mapping is unchanged.
 
+Provider tools (`with_provider_tools([ProviderTool(type, name, options)])`) are
+sent first in `tools` on OpenAI Responses (`{type, ...options}`) and Anthropic
+(`{type, name, ...options}`, so `web_fetch_20250910` and `web_fetch_20260209`
+pass through as declared). An option that would set the declared `type` (or, on
+Anthropic, `name`) is refused with `reserved_provider_tool_option`. Mistral and
+OpenAI Chat Completions have no provider-tools mapping: a request declaring one
+is refused with `provider_tools_unsupported` before anything is sent, never
+sent without it.
+
+Every tool call in a request reaches the provider under an id of its own, on
+every provider. The first use of an id is sent as stored; a later call
+reusing an id already sent is sent as `<id>_<n>` (or `<prefix>_<16 hex>` past
+64 characters or outside `[A-Za-z0-9_-]`; on Mistral, nine letters and digits),
+and its result under the same id. On Responses the item id and the call id are
+each renamed so, and a call with no result id is sent under its own id, never
+`null`. A result pairs with the latest assistant message carrying calls (on
+Responses, the latest run of calls with no output between them); results
+sharing an id answer its calls there in order. When they cannot be paired one to
+one, the request is refused with `duplicate_tool_call_id` before anything is
+sent. The stored messages never change, and a request sent again inside a longer
+one is sent again unchanged.
+
 Structured responses retain `structured`, `steps`, `raw`, and the tool carrier
 tuples when serialized with `to_dict()`. Each `StructuredStep`, exported from
 `prism.structured`, retains its completed `messages` and per-step parsed value.
@@ -86,6 +108,77 @@ Preserve that conversation state when continuing a conversation. Anthropic uses
 native schema output by default: `text` is empty while the original JSON remains
 in the assistant message. Explicit structured tool mode raises
 `unsupported_provider_action` before HTTP; it does not run tools.
+
+Anthropic cache marks are settled on the finished request: at most four, longer
+TTLs first, and the automatic mark and then derived marks (`with_cache_hint`)
+dropped to fit; your own `cacheType` marks never are, and a request they alone
+break raises `cache_breakpoint_conflict` before HTTP. **Tool output is data, on
+every provider:** a `cache_control` anywhere in a tool result is stripped each
+time a request's messages are read, before any provider maps them (so a mark
+written into tool output after the request was built goes too), so Chat
+Completions, Mistral and every gateway speaking their format (OpenRouter,
+Requesty, any `configure_providers()` entry), which send a tool's result as
+returned, never pass one on; on Anthropic one inside a replayed tool-result
+block (`tool_result`, or a server or MCP tool's `*_tool_result`) is stripped
+too. Output is read once, into the plain copy that is sent; a null
+`cache_control` goes too. A tool's string output is text and is sent as it is,
+whatever JSON it holds. An object the encoder sends as its `to_dict()` (a
+pandas `DataFrame` among them) is read through the encoder's own resolver and
+walked as what it returns, once per read, so a mark inside one goes too; one
+that resolves to itself is refused like a cycle, and anything the encoder
+cannot write (a dataclass, a non-dict mapping, a set) is never sent. None is
+counted or refused, and your messages are not modified. Tool output that refers to itself, nests deeper than 480
+containers (as particle-academy/prism counts them), or would
+be more than 1,000,000 JSON values (a shared value counted once per place), or
+holds `inf` or `nan`, is refused with
+`invalid_tool_output` before anything is sent; a value shared by several
+references is copied once per read, and every reference gets the stripped copy.
+A replayed reply (`content_blocks`, `thinking_blocks`) is sent without the
+`cache_control` it was stored with; only that key goes, the rest as stored.
+A mark on the tool-result block itself is kept only when you placed
+it (`cacheType` on a tool result message, or `tool_result_cache_type`).
+In tool output the key is a mark in any ASCII case (`Cache_Control`,
+`CACHE_CONTROL`), and each one is removed and counted; only A-Z is folded, so a
+key with any other character is data. A replayed block is a tool result when it
+holds a top-level `tool_use_id`, or its type is `tool_result` or ends in
+`_tool_result`, so a stored block cannot carry a mark through by naming its type
+something new. A tool call (`tool_use`, or a type ending in `_use` such as
+`server_tool_use` and `mcp_tool_use`) has its `input` value sent exactly as
+stored; every other key of it is tool output, its marks stripped and reported
+like a tool result's. Marks are reported under the block's `tool_use_id`, or
+its `id` when it has none, and a block that answers a call has its own mark
+reported too. Any other replayed block loses only
+its own `cache_control`. Each tool result's output is read once per send: the
+body and the report are built from that one read, and sending the same request
+again reads, strips and reports it again.
+Replayed stored content whose block or item `type` is not one plain lower-case
+name, or that holds a key with a non-ASCII code point or keys a case-insensitive decoder could read differently, is
+refused with `unreplayable_stored_content`: a stored type must be one plain
+lower-case name.
+Every stripped mark is reported as a warning on the `prism` logger, once per
+tool result (or per stored turn, type and id for a replayed block) however
+often it is sent, as the same line particle-academy/prism
+logs:
+`Prism: dropped 2 tool_output cache breakpoint(s) from "tool_result" "call_1" (tool output is data and never places a breakpoint).`
+The type and id are JSON strings with `"` and the backslash escaped, and C0,
+DEL, C1, U+061C, U+2028/2029, the bidi controls and U+FEFF written as
+`\uXXXX` (a tab too: no short forms): the line escapes them. A dropped
+breakpoint is a warning naming its kind, location and rule, with a `count`.
+Attach a handler there to count them.
+
+To hear them in code, pass `.with_on_cache_marks_dropped(hook)` to `Prism.text()`
+or `Prism.structured()`. The hook is called once per request with drops, before
+it is sent, with all of that request's marks (on Anthropic, its tool output and
+its breakpoint budget drops together), and never with an empty list. A hook
+that raises stops the request: nothing is sent, and the exception reaches the
+caller unchanged. Each mark's `to_dict()` is `{origin, reason, type, id, step}`
+for tool output and `{origin, location, reason, step}` for a breakpoint. `step`
+is always 0, because this core does not run the tool loop (see "Not in this
+port" above): each call is one request, and a caller running its own loop hears
+each call reported separately. `Request.dropped_cache_marks()` returns
+everything the call reported, breakpoint drops included; before anything is
+reported, the marks stripped from tool output. The log lines are the same with
+a hook as without: once per tool result.
 
 Not every capability reaches every provider, because not every provider has one.
 `images`, `moderation`, `text_to_speech`, `files` and `batch` are OpenAI-only

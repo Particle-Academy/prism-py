@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from copy import copy
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
+from prism._php import data_get
+from prism.enums import CacheStability
 from prism.errors import PrismError
 from prism.value_objects._opaque import opaque_list
 from prism.value_objects.media import Part, Text, part_from_dict
@@ -41,8 +44,62 @@ class Message(ABC):
     def from_dict(cls, data: Mapping[str, Any]) -> Message: ...
 
 
+_Self = TypeVar("_Self", bound="_ProviderOptions")
+
+
 @dataclass
-class UserMessage(Message):
+class _ProviderOptions:
+    """Provider options and a cache hint, carried by every message kind.
+
+    Neither is part of the stored form, as in the reference: ``to_dict`` is
+    unchanged. Both are keyword-only, so the positional constructors stay as
+    they were, and ``dataclasses.replace`` carries them over.
+    """
+
+    provider_options: dict[str, Any] = field(default_factory=dict, kw_only=True)
+    #: Whether this message is the same on the next turn. See :class:`CacheStability`.
+    cache_stability: CacheStability | None = field(default=None, kw_only=True)
+    #: The provider-specific lifetime asked for with the hint, if any.
+    cache_ttl: str | None = field(default=None, kw_only=True)
+
+    def with_provider_options(self: _Self, options: Mapping[str, Any] | None = None) -> _Self:
+        """Replace the options, IN PLACE, as the reference does."""
+        self.provider_options = dict(options or {})
+        return self
+
+    def copy_with_provider_options(self: _Self, options: Mapping[str, Any]) -> _Self:
+        """A copy with these options merged over the ones it carries.
+
+        For a value sent again on the next step: marking the newest message on
+        a copy keeps the mark from staying on it once it is no longer newest,
+        which is how marks used to pile up past Anthropic's limit of four.
+        """
+        duplicate = copy(self)
+        duplicate.provider_options = {**self.provider_options, **options}
+        return duplicate
+
+    def provider_option(self, path: str | None = None, default: Any = None) -> Any:
+        if path is None:
+            return self.provider_options
+        return data_get(self.provider_options, path, default)
+
+    def with_cache_hint(self: _Self, stability: CacheStability, ttl: str | None = None) -> _Self:
+        """Declare this message stable or volatile, IN PLACE.
+
+        In place deliberately, as in the reference: stability is a fact about
+        the content, not about one request.
+        """
+        if not isinstance(stability, CacheStability):
+            raise TypeError("stability must be a CacheStability")
+        if ttl is not None and not isinstance(ttl, str):
+            raise TypeError("ttl must be a string or None")
+        self.cache_stability = stability
+        self.cache_ttl = ttl
+        return self
+
+
+@dataclass
+class UserMessage(_ProviderOptions, Message):
     """A turn from the user.
 
     The constructor APPENDS a :class:`Text` part built from ``content`` to
@@ -121,7 +178,7 @@ class UserMessage(Message):
 
 
 @dataclass
-class AssistantMessage(Message):
+class AssistantMessage(_ProviderOptions, Message):
     """A turn from the model, with any tool calls it asked for."""
 
     TYPE: ClassVar[str] = "assistant"
@@ -151,7 +208,7 @@ class AssistantMessage(Message):
 
 
 @dataclass
-class SystemMessage(Message):
+class SystemMessage(_ProviderOptions, Message):
     """A system instruction. Keeps its discriminator; never collapses to a bare string."""
 
     TYPE: ClassVar[str] = "system"
@@ -167,7 +224,7 @@ class SystemMessage(Message):
 
 
 @dataclass
-class ToolResultMessage(Message):
+class ToolResultMessage(_ProviderOptions, Message):
     """The results of the tools the previous assistant turn asked for."""
 
     TYPE: ClassVar[str] = "tool_result"

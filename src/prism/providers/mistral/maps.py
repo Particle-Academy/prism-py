@@ -15,8 +15,19 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.replay_guards import build_id_keyed_messages
+from prism.providers.message_guards import (
+    refuse_invalid_tool_call_ids,
+    refuse_non_system_prompts,
+    refuse_reserved_attributes,
+)
 from prism.providers.support import data_uri
+from prism.providers.wire_ids import (
+    WireForm,
+    WireView,
+    refuse_repeated_wire_ids,
+    refuse_unreplayable_calls,
+    unique_wire_ids,
+)
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
 from prism.value_objects.messages import (
@@ -25,6 +36,10 @@ from prism.value_objects.messages import (
     SystemMessage,
     ToolResultMessage,
     UserMessage,
+)
+from prism.value_objects.replayable_messages import (
+    replayable_messages,
+    results_in_call_order,
 )
 
 __all__ = [
@@ -65,14 +80,17 @@ def map_messages(
 
     Mistral weights the earliest system turn most heavily, and a caller who set
     one expects it to lead.
-
-    The pairing is checked on the messages built (see
-    :func:`build_id_keyed_messages`).
-
-    :raises PrismError: ``unknown_message_type``, ``invalid_tool_call_id``,
-        ``reserved_message_attribute``, ``malformed_tool_call_arguments``
     """
-    return build_id_keyed_messages(messages, system_prompts, _map_message)
+    refuse_non_system_prompts(system_prompts)
+    mapped: list[dict[str, Any]] = []
+
+    conversation, view = _conversation(messages)
+    for message in [*system_prompts, *conversation]:
+        mapped.extend(_map_message(message))
+
+    refuse_repeated_wire_ids(mapped)
+    refuse_unreplayable_calls(view)
+    return mapped
 
 
 def _map_message(message: Message) -> list[dict[str, Any]]:
@@ -115,6 +133,7 @@ def _map_user_message(message: UserMessage) -> dict[str, Any]:
     transcript compared across the two ports and the reference matches byte for
     byte rather than only semantically.
     """
+    refuse_reserved_attributes(message.additional_attributes)
     return {
         "role": "user",
         "content": [
@@ -174,7 +193,7 @@ def _map_assistant_message(message: AssistantMessage) -> dict[str, Any]:
     if message.tool_calls:
         # Refuses unusable arguments here, as the other providers' maps do.
         for call in message.tool_calls:
-            call.decoded_arguments()
+            call.readable_arguments()
 
         body["tool_calls"] = [
             {
@@ -243,3 +262,13 @@ def map_tool_choice(choice: str | ToolChoice | None) -> str | dict[str, Any] | N
         return "none"
 
     return {"type": "function", "function": {"name": str(choice)}}
+
+
+def _conversation(messages: Sequence[Message]) -> tuple[list[Message], WireView]:
+    """The messages, every call and result under an id of its own (see
+    prism.providers.wire_ids), and the view :func:`refuse_unreplayable_calls`
+    checks once they are mapped."""
+    view = unique_wire_ids(
+        results_in_call_order(refuse_invalid_tool_call_ids(messages)), WireForm.MISTRAL
+    )
+    return replayable_messages(view.messages), view

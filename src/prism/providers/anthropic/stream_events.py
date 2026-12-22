@@ -5,9 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from prism import canonical
 from prism._php import data_get
 from prism.enums import FinishReason
+from prism.errors import PrismError
 from prism.providers.anthropic.maps import map_finish_reason
+from prism.providers.minted_ids import resolve_tool_call_id
+from prism.providers.wire_ids import arguments_key
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -32,6 +36,9 @@ class _Block:
     text: str = ""
     id: str = ""
     name: str = ""
+    #: The input a tool block opened with, when it carried one.
+    opening_input: Any = None
+    has_opening_input: bool = False
 
 
 class AnthropicStreamMapper:
@@ -163,8 +170,12 @@ class AnthropicStreamMapper:
 
         self._blocks[index] = _Block(
             type=kind,
-            id=_str(block.get("id")),
+            id=resolve_tool_call_id(block.get("id"), "anthropic")
+            if kind == "tool_use"
+            else _str(block.get("id")),
             name=_str(block.get("name")),
+            opening_input=block.get("input"),
+            has_opening_input="input" in block,
         )
 
         # A text block opening is worth announcing; a tool block opening is not,
@@ -187,6 +198,13 @@ class AnthropicStreamMapper:
             return TextDeltaEvent(delta=text, message_id=self._message_id)
 
         if _str(delta.get("type")) == "input_json_delta":
+            index = _int(payload.get("index"))
+            if any(
+                at != index and _is_call_block(other.type) for at, other in self._blocks.items()
+            ):
+                # Arguments arriving while another call is open cannot be told
+                # to belong to the one they name rather than to both.
+                raise PrismError.malformed_tool_call_arguments(block.name)
             block.text = ToolCall.append_argument_fragment(block.text, delta.get("partial_json"))
 
         return None
@@ -206,7 +224,7 @@ class AnthropicStreamMapper:
             return TextCompleteEvent(text=block.text, message_id=self._message_id)
 
         return ToolCallEvent(
-            tool_call=ToolCall(id=block.id, name=block.name, arguments=block.text),
+            tool_call=ToolCall(id=block.id, name=block.name, arguments=_arguments_of(block)),
             message_id=self._message_id,
         )
 
@@ -273,6 +291,40 @@ class AnthropicStreamMapper:
             return FinishReason.STOP
 
         return map_finish_reason(self._stop)
+
+
+def _arguments_of(block: _Block) -> str:
+    """A tool block's arguments: the input it streamed, or the input it opened with.
+
+    The two must agree where both are given: a block whose streamed input is
+    not the input it opened with, or that opened with something other than an
+    object, carries no arguments that can be read.
+
+    :raises PrismError: ``malformed_tool_call_arguments``
+    """
+    opening = block.opening_input
+    if not block.has_opening_input or opening is None:
+        # No input given, and none streamed, is no arguments given at all.
+        return block.text if block.text != "" else "null"
+    if opening == {}:
+        return block.text
+    if not isinstance(opening, dict):
+        raise PrismError.malformed_tool_call_arguments(block.name)
+    if block.text == "":
+        return canonical.encode(opening)
+    try:
+        streamed = arguments_key(ToolCall("", block.name, block.text).readable_arguments())
+        same = streamed == arguments_key(opening)
+    except (PrismError, TypeError, ValueError):
+        same = False
+    if not same:
+        raise PrismError.malformed_tool_call_arguments(block.name)
+    return block.text
+
+
+def _is_call_block(kind: str) -> bool:
+    """A call block: ``tool_use``, or a provider's own ``*_tool_use``."""
+    return kind == "tool_use" or kind.endswith("_tool_use")
 
 
 def _str(value: Any) -> str:

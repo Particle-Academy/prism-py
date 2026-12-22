@@ -14,6 +14,7 @@ from prism.providers.openai.maps import (
     map_tool_calls,
 )
 from prism.providers.openai.replay import response_replay_items
+from prism.providers.received_calls import refuse_repeated_received_ids
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
@@ -40,6 +41,12 @@ def parse_text_response(
         a clearly-coded refusal than a half-executed loop.
     """
     validate_response_body(raw_body)
+    # Results pair with a Responses call by its call id.
+    refuse_repeated_received_ids(
+        item.get("call_id")
+        for item in data_get(raw_body, "output", []) or []
+        if isinstance(item, Mapping) and item.get("type") == "function_call"
+    )
 
     finish_reason = map_finish_reason(raw_body)
 
@@ -106,14 +113,20 @@ def _build_step(
 
 def _build_usage(data: Mapping[str, Any]) -> Usage:
     cached = data_get(data, "usage.input_tokens_details.cached_tokens")
+    written = data_get(data, "usage.input_tokens_details.cache_write_tokens")
+    # A count, or nothing: a non-integer is not subtracted from anything.
+    if not isinstance(written, int) or isinstance(written, bool):
+        written = None
 
     return Usage(
-        # Cached tokens are SUBTRACTED from the prompt count and reported
-        # separately. Passing input_tokens straight through double-counts the
-        # cache on every prompt-cached request.
-        prompt_tokens=data_get(data, "usage.input_tokens", 0) - (cached or 0),
+        # Cache reads AND cache writes are SUBTRACTED from the prompt count and
+        # reported separately, as the reference does: OpenAI's input_tokens
+        # includes both. Passing it straight through double-counts the cache.
+        prompt_tokens=max(
+            0, data_get(data, "usage.input_tokens", 0) - (cached or 0) - (written or 0)
+        ),
         completion_tokens=data_get(data, "usage.output_tokens", 0),
-        cache_write_input_tokens=None,
+        cache_write_input_tokens=written,
         cache_read_input_tokens=cached,
         thought_tokens=data_get(data, "usage.output_tokens_details.reasoning_tokens"),
     )

@@ -100,6 +100,7 @@ def _drive(
     entry: str,
     system_prompts: list[Any] | None,
     recorder: _Recorder,
+    provider_options: dict[str, Any] | None = None,
 ) -> None:
     provider = "openai" if route == "chat_completions" else route
     pending: Any = Prism.structured() if entry == "structured" else Prism.text()
@@ -107,6 +108,8 @@ def _drive(
         pending.with_schema(_SCHEMA)
     pending.using(provider, _MODELS[route], _config(route, recorder))
     pending.with_messages(messages)
+    if provider_options is not None:
+        pending.with_provider_options(provider_options)
     if system_prompts is not None:
         pending.with_system_prompts(system_prompts)
     if entry == "structured":
@@ -123,12 +126,13 @@ def send(
     *,
     entry: str = "text",
     system_prompts: list[Any] | None = None,
+    provider_options: dict[str, Any] | None = None,
 ) -> Outcome:
     """Send ``messages`` on ``route`` through ``entry``; never reaches a network."""
     recorder = _Recorder()
     with _no_network():
         try:
-            _drive(route, messages, entry, system_prompts, recorder)
+            _drive(route, messages, entry, system_prompts, recorder, provider_options)
         except _Stop:
             pass
         except PrismError as error:

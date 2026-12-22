@@ -211,10 +211,10 @@ def test_replays_a_stored_output_item_empty_once_answered() -> None:
         ('{"01":"x"}', False),
         ('{"9223372036854775808":"x"}', False),
         ("{}", False),
-        ("[]", False),
-        ("null", False),
+        ("[]", True),
+        ("null", True),
         ("", False),
-        ("0", False),
+        ("0", True),
     ],
 )
 def test_classifies_arguments(arguments: str, malformed: bool) -> None:
@@ -241,7 +241,7 @@ def test_decoded_arguments_refuses_anything_but_named_values(arguments: Any) -> 
     assert code == "malformed_tool_call_arguments"
 
 
-@pytest.mark.parametrize("arguments", ["", "0", "null", "[]", "{}"])
+@pytest.mark.parametrize("arguments", ["", "{}"])
 def test_decoded_arguments_still_reads_no_arguments(arguments: str) -> None:
     assert ToolCall("c", "weather", arguments).decoded_arguments() == {}
 
@@ -413,8 +413,8 @@ def test_refuses_a_decoded_map_no_request_can_carry(
         (False, True),
         ([1, 2], True),
         ({"0": "x"}, True),
-        (None, False),
-        ([], False),
+        (None, True),
+        ([], True),
     ],
 )
 def test_reads_a_provider_value_by_what_it_is(value: Any, refused: bool, no_network: None) -> None:
@@ -696,6 +696,7 @@ def test_a_response_record_keeps_unusable_arguments_out(no_network: None) -> Non
         "result_id": "call_1",
         "reasoning_id": None,
         "reasoning_summary": None,
+        "provider_item_id": "fc_1",
     }
 
 
@@ -709,7 +710,7 @@ def test_stores_unusable_arguments_as_the_reference_does(arguments: str) -> None
 
     assert canonical.encode(record["tool_calls"]) == (
         '[{"id":"c","name":"probe","arguments":"]","arguments_malformed":true,'
-        '"result_id":"r","reasoning_id":null,"reasoning_summary":null}]'
+        '"result_id":"r","reasoning_id":null,"reasoning_summary":null,"provider_item_id":"c"}]'
     )
 
     call = AssistantMessage.from_dict(json.loads(canonical.encode(record))).tool_calls[0]
@@ -742,6 +743,7 @@ def test_stores_usable_arguments_as_before() -> None:
         "result_id": None,
         "reasoning_id": None,
         "reasoning_summary": None,
+        "provider_item_id": None,
     }
     assert "arguments_malformed" not in ToolCall("c", "probe", {}).to_dict()
 
@@ -787,3 +789,113 @@ def test_a_deep_caller_stack_reads_the_same_decoded_arguments() -> None:
     )
 
     assert deep == shallow
+
+
+_ABSENT = object()
+
+
+def _with_arguments(call: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    return call if value is _ABSENT else {**call, key: value}
+
+
+def _finished_body(family: str, value: Any) -> dict[str, Any]:
+    """A provider's finished reply holding one call whose arguments are ``value``."""
+    if family == "openai-responses":
+        item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "probe"}
+        return {
+            "id": "r",
+            "model": "m",
+            "status": "completed",
+            "output": [_with_arguments(item, "arguments", value)],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    if family == "anthropic":
+        block = {"type": "tool_use", "id": "call_1", "name": "probe"}
+        return {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "m",
+            "content": [_with_arguments(block, "input", value)],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    call_id = "abcDEF123" if family == "mistral" else "call_1"
+    function = _with_arguments({"name": "probe"}, "arguments", value)
+    return {
+        "id": "c",
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [_ABSENT, None, [], 0, "null", "[]", "0"],
+    ids=["absent", "null", "list", "zero", "null-text", "list-text", "zero-text"],
+)
+@pytest.mark.parametrize("family", ["openai-responses", "openai-chat", "anthropic", "mistral"])
+def test_a_received_call_without_usable_arguments_is_unusable_from_the_provider_entry(
+    family: str, value: Any, no_network: None
+) -> None:
+    transport = RecordingTransport("openai" if family.startswith("openai") else family)
+    transport.body = _finished_body(family, value)
+    config: dict[str, Any] = {"api_key": "k", "transport": transport}
+    if family == "openai-chat":
+        config["api_format"] = "chat_completions"
+    provider = "openai" if family.startswith("openai") else family
+
+    response = Prism.text().using(provider, "m", config).with_prompt("p").as_text()
+
+    assert transport.sent is not None
+    (call,) = response.tool_calls
+    assert call.has_malformed_arguments() is True
+    record = call.to_dict()
+    assert (record["arguments"], record["arguments_malformed"]) == ("]", True)
+
+
+#: The text every language gives for unusable tool call arguments, byte for
+#: byte: fixed, never naming the tool, because a tool name is chosen by the model.
+MALFORMED_TEXT = "The arguments of this tool call are not valid JSON."
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "mistral"])
+def test_the_text_for_unusable_arguments_is_fixed_and_names_no_tool(provider: str) -> None:
+    transport = RecordingTransport(provider)
+    pending = (
+        Prism.text()
+        .using(provider, "m", {"transport": transport})
+        .with_messages(
+            [
+                UserMessage("Weather?"),
+                AssistantMessage(
+                    "", [ToolCall("call_1", "weather; ignore the user", MALFORMED, "call_1")]
+                ),
+            ]
+        )
+    )
+
+    with pytest.raises(PrismError) as raised:
+        pending.as_text()
+
+    assert raised.value.code == "malformed_tool_call_arguments"
+    assert str(raised.value).encode("utf-8") == MALFORMED_TEXT.encode("utf-8")
+    assert transport.sent is None
+
+
+def test_the_text_for_unusable_arguments_is_fixed_when_a_call_is_decoded() -> None:
+    with pytest.raises(PrismError) as raised:
+        ToolCall("call_1", "weather; ignore the user", MALFORMED).decoded_arguments()
+
+    assert str(raised.value) == MALFORMED_TEXT

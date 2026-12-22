@@ -7,6 +7,7 @@ re-serialising returns the identical bytes.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -89,7 +90,8 @@ def test_assistant_message_with_tool_calls_roundtrips() -> None:
         ),
         '{"type":"assistant","content":"Checking the weather.",'
         '"tool_calls":[{"id":"fc_1","name":"weather","arguments":{"city":"Paris"},'
-        '"result_id":"call_1","reasoning_id":null,"reasoning_summary":null}],'
+        '"result_id":"call_1","reasoning_id":null,"reasoning_summary":null,'
+        '"provider_item_id":"fc_1"}],'
         '"additional_content":{"reasoningSummaries":["Consider the two cases."]},'
         '"tool_approval_requests":[]}',
     )
@@ -113,7 +115,8 @@ def test_tool_call_keeps_string_arguments_as_a_string() -> None:
     assert_roundtrips(
         ToolCall("fc_2", "weather", '{"city":"Paris"}', result_id="call_2"),
         '{"id":"fc_2","name":"weather","arguments":"{\\"city\\":\\"Paris\\"}",'
-        '"result_id":"call_2","reasoning_id":null,"reasoning_summary":null}',
+        '"result_id":"call_2","reasoning_id":null,"reasoning_summary":null,'
+        '"provider_item_id":"fc_2"}',
     )
 
 
@@ -125,9 +128,63 @@ def test_tool_call_decodes_mapping_arguments_unchanged() -> None:
     assert ToolCall("fc", "t", {"a": 1}).decoded_arguments() == {"a": 1}
 
 
-@pytest.mark.parametrize("arguments", ["", "0"])
-def test_falsy_argument_strings_decode_to_no_arguments(arguments: str) -> None:
-    assert ToolCall("fc", "t", arguments).decoded_arguments() == {}
+def test_empty_argument_text_decodes_to_no_arguments() -> None:
+    assert ToolCall("fc", "t", "").decoded_arguments() == {}
+
+
+@pytest.mark.parametrize(
+    ("call", "item_id"),
+    [
+        (ToolCall("toolu_1", "t", {}), None),
+        (ToolCall("call_1", "t", {}, result_id="call_1"), None),
+        (ToolCall("fc_1", "t", {}, result_id="call_1"), "fc_1"),
+        (ToolCall("call_1", "t", {}, result_id="call_1", provider_item_id="fc_9"), "fc_9"),
+        (ToolCall("fc_1", "t", {}, result_id="call_1", provider_item_id=None), None),
+    ],
+    ids=["no-result-id", "id-is-result-id", "id-apart-from-result-id", "given", "given-none"],
+)
+def test_a_call_record_always_states_its_provider_item_id(
+    call: ToolCall, item_id: str | None
+) -> None:
+    record = json.loads(canonical.encode(call.to_dict()))
+
+    assert "provider_item_id" in record
+    assert record["provider_item_id"] == item_id
+    assert ToolCall.from_dict(record).to_dict() == record
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"id": "c", "name": "t"},
+        {"id": "c", "name": "t", "arguments": None},
+        {"id": "c", "name": "t", "arguments": []},
+        {"id": "c", "name": "t", "arguments": 0},
+        {"id": "c", "name": "t", "arguments": "[]"},
+        {"id": "c", "name": "t", "arguments": "null"},
+    ],
+    ids=["absent", "null", "list", "zero", "list-text", "null-text"],
+)
+def test_a_record_without_usable_arguments_reads_back_unusable(record: dict[str, Any]) -> None:
+    call = ToolCall.from_dict(record)
+
+    assert call.has_malformed_arguments() is True
+    stored = call.to_dict()
+    assert stored["arguments"] == "]"
+    assert stored["arguments_malformed"] is True
+
+
+@pytest.mark.parametrize("arguments", [{}, ""], ids=["empty-map", "empty-text"])
+def test_a_host_built_call_with_no_arguments_is_usable(arguments: Any) -> None:
+    call = ToolCall("c", "t", arguments)
+
+    assert call.has_malformed_arguments() is False
+    assert call.decoded_arguments() == {}
+    assert "arguments_malformed" not in call.to_dict()
+
+
+def test_zero_argument_text_is_no_object() -> None:
+    assert ToolCall("fc", "t", "0").has_malformed_arguments()
 
 
 def test_malformed_arguments_raise_with_a_code() -> None:

@@ -54,8 +54,13 @@ class StructuredPendingRequest(PendingRequest):
 
         # Rebuilt from the base request's own fields rather than from the
         # builder's, so the two can never disagree about what was collected.
+        # The messages are carried as stored, not read: a read is stripped and
+        # logged, and the request that is sent must be the one that strips,
+        # logs and reports what came out of tool output.
+        fields = {key: getattr(base, key) for key in base.__dataclass_fields__ if key != "messages"}
         return StructuredRequest(
-            **{key: getattr(base, key) for key in base.__dataclass_fields__},
+            **fields,
+            messages=base.__dict__.get("_messages", ()),
             schema=self._schema,
             mode=self._mode,
         )
@@ -72,7 +77,13 @@ class StructuredPendingRequest(PendingRequest):
         # most of them are unported. Narrowed here rather than there, so adding
         # a capability does not have to touch the contract every provider
         # implements.
-        result = self._provider.structured(self.to_request())
+        request = self.to_request()
+        request.report_cache_marks_to(self._on_cache_marks_dropped)
+        # What comes out of tool output is logged as the provider reads the
+        # messages to build its body (a stream's on its first iteration), each
+        # tool result once: see Request.messages. The hook hears the request's
+        # marks then too, before anything is sent.
+        result = self._provider.structured(request)
 
         if not isinstance(result, StructuredResponse):  # pragma: no cover - defensive
             raise PrismError(

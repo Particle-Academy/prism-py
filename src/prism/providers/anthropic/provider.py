@@ -18,6 +18,11 @@ from prism.http import (
     UrllibStreamTransport,
     UrllibTransport,
 )
+from prism.providers.anthropic.maps import (
+    CLEAR_AT_BETA,
+    accepts_system_messages_in_conversation,
+    needs_clear_at_beta,
+)
 from prism.providers.anthropic.rate_limits import parse_rate_limits
 from prism.providers.anthropic.request_body import build_request_body, build_structured_body
 from prism.providers.anthropic.response import parse_text_response
@@ -33,6 +38,7 @@ from prism.providers.config import (
     scoped_string,
     thinking_budget_default,
 )
+from prism.providers.received_calls import refuse_repeated_streamed_ids
 from prism.streaming.events import ErrorEvent, StreamEvent
 from prism.streaming.failure_usage import failure_aware_sse
 from prism.structured.from_text import structured_from_text_response
@@ -93,6 +99,14 @@ class Anthropic(Provider):
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
 
+    def accepts_system_messages_in_conversation(self, model: str) -> bool:
+        """Only the models that take a mid-conversation ``role: "system"`` turn.
+
+        Even then it goes only after a user turn, last or followed by an
+        assistant turn; anywhere else the request is refused before sending.
+        """
+        return accepts_system_messages_in_conversation(model)
+
     def text(self, request: Request) -> Response:
         return self._send(request, build_request_body(request, self.default_thinking_budget))
 
@@ -102,7 +116,7 @@ class Anthropic(Provider):
             HttpRequest(
                 method="POST",
                 url=f"{self.url}/messages",
-                headers=self._headers(len(body)),
+                headers=self._headers(len(body), payload),
                 body=body,
                 timeout=self.timeout if self.timeout is not None else DEFAULT_TIMEOUT,
                 client_options=request.client_options,
@@ -132,7 +146,7 @@ class Anthropic(Provider):
         """
         payload = {**build_request_body(request, self.default_thinking_budget), "stream": True}
         body = canonical.encode(payload).encode("utf-8")
-        headers = {**self._headers(len(body)), "Accept": "text/event-stream"}
+        headers = {**self._headers(len(body), payload), "Accept": "text/event-stream"}
 
         response = self._stream_transport.stream(
             HttpRequest(
@@ -154,7 +168,7 @@ class Anthropic(Provider):
                 body=text,
             )
 
-        return self._events(response.chunks)
+        return refuse_repeated_streamed_ids(self._events(response.chunks))
 
     def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
         mapper = AnthropicStreamMapper()
@@ -184,7 +198,9 @@ class Anthropic(Provider):
 
     # -- internals ---------------------------------------------------------
 
-    def _headers(self, content_length: int) -> dict[str, str]:
+    def _headers(
+        self, content_length: int, payload: dict[str, Any] | None = None
+    ) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -196,8 +212,15 @@ class Anthropic(Provider):
         # entirely when not configured, rather than sent empty.
         if self.api_key:
             headers["x-api-key"] = self.api_key
-        if self.beta_features:
-            headers["anthropic-beta"] = self.beta_features
+        beta = self.beta_features or ""
+        # A system message that clears itself needs its beta, added here rather
+        # than left for the caller to remember: without it the field is a 400.
+        # The configured value is otherwise sent exactly as given.
+        if payload is not None and needs_clear_at_beta(payload):
+            if CLEAR_AT_BETA not in (part.strip() for part in beta.split(",")):
+                beta = f"{beta},{CLEAR_AT_BETA}" if beta.strip() else CLEAR_AT_BETA
+        if beta:
+            headers["anthropic-beta"] = beta
 
         return headers
 

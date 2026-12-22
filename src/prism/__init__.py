@@ -38,7 +38,7 @@ from prism.batch import (
     RetrieveBatchRequest,
 )
 from prism.canonical import encode as canonical_encode
-from prism.enums import FinishReason, ToolChoice
+from prism.enums import CacheStability, FinishReason, ToolChoice
 from prism.enums import Provider as ProviderName
 from prism.errors import ErrorCode, PrismError
 from prism.files import (
@@ -110,6 +110,7 @@ __all__ = [
     "BatchResultStatus",
     "BatchStatus",
     "BooleanSchema",
+    "CacheStability",
     "CancelBatchRequest",
     "DeleteFileRequest",
     "DeleteFileResult",

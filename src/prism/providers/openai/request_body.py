@@ -6,6 +6,8 @@ from typing import Any
 
 from prism._php import is_truthy, where_not_null
 from prism.providers.openai.maps import map_messages, map_tool_choice, map_tools
+from prism.providers.prompt_cache import openai_prompt_cache
+from prism.providers.provider_tools import provider_tool_options
 from prism.text.request import Request
 
 __all__ = ["build_request_body", "build_tools"]
@@ -22,7 +24,11 @@ def build_tools(request: Request) -> list[dict[str, Any]]:
     if not request.provider_tools:
         return tools
 
-    provider_tools = [{"type": tool.type, **tool.options} for tool in request.provider_tools]
+    # An option may not set the declared type (reserved_provider_tool_option).
+    provider_tools = [
+        {"type": tool.type, **provider_tool_options(tool, ("type",))}
+        for tool in request.provider_tools
+    ]
 
     return [*provider_tools, *tools]
 
@@ -41,7 +47,11 @@ def build_request_body(request: Request) -> dict[str, Any]:
     """
     body: dict[str, Any] = {
         "model": request.model,
-        "input": map_messages(request.messages, request.system_prompts),
+        "input": map_messages(
+            request.messages,
+            request.system_prompts,
+            _continues_a_response(request.provider_option("previous_response_id")),
+        ),
         "max_output_tokens": request.max_tokens,
     }
 
@@ -73,5 +83,12 @@ def build_request_body(request: Request) -> dict[str, Any]:
     }
 
     body.update(where_not_null(optional))
+    # Prefix-cache routing. Checked before sending; absent when unset.
+    body.update(openai_prompt_cache(request))
 
     return body
+
+
+def _continues_a_response(previous_response_id: Any) -> bool:
+    """Whether the request continues a stored response: a non-empty id names one."""
+    return isinstance(previous_response_id, str) and previous_response_id != ""
