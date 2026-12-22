@@ -42,16 +42,33 @@ def _is_empty(item: ToolCall | ToolResult) -> bool:
     return not getattr(item, "name", None) and arguments in (None, "", "{}", {})
 
 
+def _own_call_ids(message: Message) -> set[str]:
+    """The ids of the calls in the provider's own items, which are sent as they are stored."""
+    content = getattr(message, "additional_content", None)
+    found = (
+        [content.get(key) for key in ("output_items", "content_blocks")]
+        if isinstance(content, dict)
+        else []
+    )
+    items = [
+        item for held in found if isinstance(held, list) for item in held if isinstance(item, dict)
+    ]
+    calls = [item for item in items if item.get("type") in ("function_call", "tool_use")]
+    return {repr(call.get(key) or "") for call in calls for key in ("id", "call_id") if key in call}
+
+
 def _without_empty_calls(messages: list[Message], text_only: bool) -> list[Message]:
     """Leave out each tool call without a name and arguments, and its results.
 
     Such a call names no tool, so nothing can run or answer it. One that shares
-    an id with another call, or with a result that names a tool, stays. When a
-    result would be left without its call, nothing is left out. A message that
-    held nothing else goes.
+    an id with another call, also one in the provider's own items, or with a
+    result that names a tool, stays. When a result would be left without its
+    call, nothing is left out. A message that held nothing else goes.
     """
     items = [item for message in messages for item in _items(message)]
     taken = {key for item in items if not _is_empty(item) for key in _ids(item)}
+    if not text_only:
+        taken.update(key for message in messages for key in _own_call_ids(message))
     empty = [_ids(item) for item in items if isinstance(item, ToolCall) and _is_empty(item)]
     gone = {key for ids in empty if not ids & taken for key in ids}
     results = [item for item in items if isinstance(item, ToolResult) and _ids(item) & gone]

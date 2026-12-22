@@ -440,3 +440,33 @@ def test_the_conversation_given_is_not_changed() -> None:
     before = [message.to_dict() for message in turn]
     assert len(sent("anthropic", *turn)) == 4
     assert [message.to_dict() for message in turn] == before
+
+
+@pytest.mark.parametrize("name", ["", "pay"])
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_call_kept_in_the_providers_own_items_keeps_its_result(route: str, name: str) -> None:
+    """Anthropic and OpenAI Responses are sent those items as they are stored."""
+    own: dict[str, Any] = (
+        {
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call_1",
+                    "name": name,
+                    "arguments": "{}",
+                }
+            ]
+        }
+        if route != "anthropic"
+        else {"content_blocks": [{"type": "tool_use", "id": "call_1", "name": name, "input": {}}]}
+    )
+    request = sent(
+        route,
+        AssistantMessage("hi", [empty("call_1")], own),
+        ToolResultMessage([unnamed("call_1")]),
+    )
+    calls = [part[1] for part in request if part[0] == "call"]
+    results = [part[1] for part in request if part[0] == "result"]
+
+    assert calls == results == ([] if route in ("chat", "mistral") else ["call_1"])

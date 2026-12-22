@@ -25,6 +25,7 @@ from prism import (
     UserMessage,
 )
 from prism.http import HttpStreamResponse
+from prism.providers.openai.maps import map_messages
 from prism.schema import ObjectSchema, StringSchema
 from prism.streaming.events import ToolCallEvent
 from prism.value_objects.messages import message_from_dict
@@ -283,3 +284,13 @@ def test_a_result_whose_call_is_not_in_the_request_goes_out_as_given() -> None:
 
     assert only("call_1") == [output("call_1", "sunny")]
     assert only(None) == [output(None, "sunny")]
+
+
+@pytest.mark.parametrize("calls", [None, [{"id": "x"}]], ids=["none", "plain-dicts"])
+def test_responses_sends_a_message_whose_calls_are_not_tool_calls(calls: Any) -> None:
+    items = [
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}
+    ]
+    message = AssistantMessage("hi", calls, {"output_items": items})
+
+    assert map_messages([message]) == items

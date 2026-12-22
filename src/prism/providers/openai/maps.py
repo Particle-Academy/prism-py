@@ -214,8 +214,8 @@ def _call_ids_by_id(calls: Sequence[ToolCall]) -> dict[str, str | None]:
     """The ``call_id`` of each call of a turn, by its id; ``None`` where two calls differ."""
     found: dict[str, str | None] = {}
 
-    for call in calls:
-        if isinstance(call.id, str) and call.id != "":
+    for call in calls or ():
+        if isinstance(call, ToolCall) and isinstance(call.id, str) and call.id != "":
             call_id = _call_id_of(call)
             found[call.id] = call_id if found.get(call.id, call_id) == call_id else None
 
