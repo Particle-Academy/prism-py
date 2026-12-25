@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from prism import canonical
+from prism.schema import StringSchema
 
 
 def test_no_insignificant_whitespace() -> None:
@@ -61,12 +62,17 @@ def test_nested_structures_are_normalised_throughout() -> None:
     assert canonical.encode({"a": [{"b": 2.0}]}) == '{"a":[{"b":2}]}'
 
 
-def test_objects_that_can_serialise_themselves_are_asked_to() -> None:
+def test_only_the_packages_own_types_are_asked_to_serialise_themselves() -> None:
     class Thing:
         def to_dict(self) -> dict[str, float]:
             return {"n": 3.0}
 
-    assert canonical.encode({"thing": Thing()}) == '{"thing":{"n":3}}'
+    with pytest.raises(TypeError):
+        canonical.encode({"thing": Thing()})
+    assert (
+        canonical.encode({"s": StringSchema("s", "d")})
+        == '{"s":{"description":"d","type":"string"}}'
+    )
 
 
 def test_non_finite_floats_are_refused() -> None:
