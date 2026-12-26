@@ -215,17 +215,14 @@ def test_a_stored_reasoning_item_with_an_empty_id_is_sent_without_it(item_id: st
 
 
 @pytest.mark.parametrize("item_id", EMPTY_IDS)
-def test_a_stored_item_of_another_type_with_an_empty_id_is_sent_without_it(item_id: str) -> None:
+def test_a_stored_item_of_another_type_is_not_sent(item_id: str) -> None:
     stored = {"type": "web_search_call", "id": item_id, "status": "completed"}
     messages: list[Message] = [
         user(),
         AssistantMessage("hi", [], {"output_items": [message_item(id="msg_1"), stored]}),
         user("e"),
     ]
-    assert items(send("openai", messages)) == [
-        message_item(id="msg_1"),
-        {"type": "web_search_call", "status": "completed"},
-    ]
+    assert items(send("openai", messages)) == [message_item(id="msg_1")]
 
 
 @pytest.mark.parametrize("reasoning_id", EMPTY_IDS)
