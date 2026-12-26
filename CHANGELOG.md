@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.0
+## 0.13.0 — 2026-12-27
 
 BREAKING CHANGE: a replayed assistant turn's tool calls are now sent even when its stored provider content (Anthropic `content_blocks`, OpenAI Responses `output_items`) lacks them, so an unanswered call now reaches the provider, or is refused with `malformed_tool_call_arguments` when its arguments are not a JSON object and no result answers it. Answer every tool call before continuing a conversation. This also holds for a whole reply that has a tool call and does not end on it, where 0.12.1 said to leave the call without a result.
 BREAKING CHANGE: requests that used to be sent are now refused with `PrismError` before anything is sent, with the new codes `invalid_tool_call_id`, `duplicate_tool_call_id`, `unresolved_tool_result`, `reserved_message_attribute` and `unreplayable_stored_content`, and with `unknown_message_type` and `malformed_tool_call_arguments`, as listed below. No refusal names an id, argument, field or value.

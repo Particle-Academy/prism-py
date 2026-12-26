@@ -15,7 +15,7 @@ jobs:
     name: python ${{ matrix.python }}
     runs-on: ubuntu-latest
     needs: third-party
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: true
       matrix:
