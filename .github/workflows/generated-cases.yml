@@ -1,0 +1,71 @@
+name: Generated cases
+
+# The tests that make their own cases, with new seeds, for about twenty minutes.
+# For a branch of its own. It checks the commit named below, whatever else the
+# branch holds.
+on:
+  push:
+    branches: ["checks/generated-0.13.0"]
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: "3021ce481ecf73cf846fc39ee295316717d50052"
+
+jobs:
+  generated-cases:
+    name: Generated cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE }}
+          persist-credentials: false
+
+      - name: The tree is the commit to be released
+        run: |
+          echo "commit: $(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$RELEASE"
+          test -z "$(git status --porcelain --ignored)"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - run: python -m pip install "pytest>=8.0"
+
+      # The end of the output of a round that does not pass is shown. The seed is
+      # enough to see the same case again.
+      - name: Generated cases
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          base=$(( (RUN_ID * 10 + RUN_ATTEMPT) % 2000000000 + 1 ))
+          round=0
+          SECONDS=0
+          while [ "$SECONDS" -lt 1200 ]; do
+            seed=$(( base + round ))
+            if ! PRISM_STREAM_SEED="$seed" PRISM_WIRE_PROPERTY_SEED="$seed" PRISM_WIRE_PROPERTY_EXAMPLES=5000 \
+              timeout 400 python -m pytest -q -p no:cacheprovider \
+              tests/test_random_streams_of_tool_calls.py tests/test_tool_pairing_wire_property.py \
+              > "$RUNNER_TEMP/round.txt" 2>&1; then
+              tail -n 200 "$RUNNER_TEMP/round.txt"
+              echo "::error::FAIL: the round with the seed ${seed} did not pass, after ${round} rounds that did."
+              exit 1
+            fi
+            round=$(( round + 1 ))
+            echo "seed ${seed}: pass"
+          done
+          test "$round" -ge 3
+          echo "PASS: ${round} rounds, seeds ${base} to ${seed}, each with 5000 examples per property test and the streams of the stream test."
+
+      - name: The tree is unchanged
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE"
+          test -z "$(git status --porcelain --ignored)"
