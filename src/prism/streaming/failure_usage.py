@@ -109,8 +109,12 @@ class StreamFailureUsageTracker:
 def failure_aware_sse(
     chunks: Iterator[str],
     snapshot: Callable[[], StreamFailureUsage | None],
+    done: Callable[[], None] | None = None,
 ) -> Generator[str | ErrorEvent, None, None]:
-    """Catch only native next(); user exceptions at a yield are never reclassified."""
+    """Catch only native next(); user exceptions at a yield are never reclassified.
+
+    ``done`` is called once the stream ended with ``[DONE]``.
+    """
     source = sse_data(chunks)
     try:
         while True:
@@ -118,7 +122,9 @@ def failure_aware_sse(
             value: str | None = None
             try:
                 value = next(source)
-            except StopIteration:
+            except StopIteration as ended:
+                if ended.value and done is not None:
+                    done()
                 return
             except Exception as error:
                 failure = error

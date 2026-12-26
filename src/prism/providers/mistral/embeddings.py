@@ -42,12 +42,14 @@ def parse_embeddings_response(raw_body: Any) -> EmbeddingsResponse:
     # wrong text.
     ordered = sorted(items, key=lambda item: _number(item.get("index")))
 
+    usage = _usage(data_get(data, "usage.total_tokens"))
     return EmbeddingsResponse(
         embeddings=tuple(decode_embedding(item.get("embedding")) for item in ordered),
         # Mistral reports `total_tokens` only.
-        usage=_usage(data_get(data, "usage.total_tokens")),
+        usage=usage,
         meta=Meta(id=_string(data.get("id")), model=_string(data.get("model"))),
         raw=data,
+        usage_missing=usage.tokens is None,
     )
 
 

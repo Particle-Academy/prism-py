@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
+from prism._php import data_get
 from prism.enums import FinishReason
+from prism.providers.mistral.maps import map_messages
+from prism.providers.replay_guards import (
+    received_call_ids,
+    refuse_calls_that_could_not_follow,
+)
+from prism.providers.streamed_calls import StreamedCalls, choice_and_delta
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -16,9 +25,9 @@ from prism.streaming.events import (
     ToolCallEvent,
 )
 from prism.streaming.failure_usage import StreamFailureUsageTracker
-from prism.value_objects import ToolCall
+from prism.value_objects.messages import AssistantMessage, Message
 from prism.value_objects.stream_failure_usage import StreamFailureUsage
-from prism.value_objects.usage import Usage
+from prism.value_objects.usage import Usage, usage_counts_missing
 
 __all__ = ["MistralStreamMapper"]
 
@@ -46,15 +55,35 @@ class MistralStreamMapper:
     the model hallucinating.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, history: Sequence[Message] = ()) -> None:
+        #: The request's messages: a minted call id is distinct from them.
+        self._history = list(history)
         self._message_id = ""
         self._model = ""
         self._started = False
         self._text_started = False
         self._text = ""
         self._usage: Usage | None = None
-        self._tool_calls: dict[int, dict[str, str]] = {}
+        self._usage_missing = True
+        self._tool_calls = StreamedCalls()
+        self._ended = False
         self._failure = StreamFailureUsageTracker("mistral")
+
+    def ended(self) -> bool:
+        """Whether the stream has finished or reported an error: nothing after is read."""
+        return self._ended
+
+    def cut_off(self) -> list[StreamEvent]:
+        """The events of a stream that stopped with no finish reason: an error, and no call."""
+        return [
+            ErrorEvent(
+                code="incomplete_stream",
+                message="The stream ended before the response finished.",
+                recoverable=False,
+                failure_usage=self.failure_usage(),
+            ),
+            StreamEndEvent(finish_reason=FinishReason.ERROR, usage=None, usage_missing=True),
+        ]
 
     def map(self, payload: dict[str, Any]) -> list[StreamEvent]:
         """The events for one chunk -- zero, one, or SEVERAL.
@@ -73,6 +102,23 @@ class MistralStreamMapper:
             self._model = _string(payload.get("model"))
             events.append(StreamStartEvent(model=self._model))
 
+        error = payload.get("error")
+        if error is None and payload.get("object") == "error":
+            error = payload
+
+        if error is not None:
+            self._ended = True
+            events.append(
+                ErrorEvent(
+                    code=_string(data_get(error, "type")) or "unknown_error",
+                    message=_string(data_get(error, "message"))
+                    or "The provider reported an error mid-stream.",
+                    recoverable=False,
+                    failure_usage=self.failure_usage(),
+                )
+            )
+            return events
+
         usage = payload.get("usage")
 
         if isinstance(usage, dict):
@@ -82,15 +128,15 @@ class MistralStreamMapper:
                 prompt_tokens=_number(usage.get("prompt_tokens")),
                 completion_tokens=_number(usage.get("completion_tokens")),
             )
+            self._usage_missing = usage_counts_missing(
+                usage, ("prompt_tokens", "completion_tokens")
+            )
 
-        choices = payload.get("choices")
-        choice = choices[0] if isinstance(choices, list) and choices else None
-
-        if not isinstance(choice, dict):
+        read = choice_and_delta(payload)
+        if read is None:
             return events
 
-        delta = choice.get("delta")
-        delta = delta if isinstance(delta, dict) else {}
+        choice, delta = read
         text = _delta_text(delta)
 
         if text:
@@ -109,72 +155,53 @@ class MistralStreamMapper:
             if self._text_started:
                 events.append(TextCompleteEvent(text=self._text, message_id=self._message_id))
 
-            for call in self._tool_calls.values():
-                # Flushed at the END, once the arguments are whole. Emitting a
-                # tool call while its JSON is still arriving hands a consumer a
-                # fragment that will not parse.
-                events.append(
-                    ToolCallEvent(
-                        tool_call=ToolCall(
-                            id=call["id"],
-                            name=call["name"],
-                            arguments=call["args"] or "{}",
-                        ),
-                        message_id=self._message_id,
-                    )
+            self._ended = True
+            reason = _FINISH_REASONS.get(finish_reason, FinishReason.UNKNOWN)
+            # Flushed at the END, once the arguments are whole. Emitting a
+            # tool call while its JSON is still arriving hands a consumer a
+            # fragment that will not parse.
+            calls = self._tool_calls.received(
+                reason, lambda ids: received_call_ids(ids, self._history, "mistral")
+            )
+            refuse_calls_that_could_not_follow(
+                AssistantMessage("", calls),
+                self._history,
+                lambda messages: map_messages(messages, ()),
+            )
+            events.extend(
+                ToolCallEvent(
+                    tool_call=replace(call, arguments=call.arguments or "{}"),
+                    message_id=self._message_id,
                 )
+                for call in calls
+            )
 
             # Usage stays None when Mistral reported none, rather than becoming
             # a zeroed Usage -- zero tokens claims the generation was free.
             events.append(
                 StreamEndEvent(
-                    finish_reason=_FINISH_REASONS.get(finish_reason, FinishReason.UNKNOWN),
+                    finish_reason=reason,
                     usage=self._usage,
+                    usage_missing=self._usage_missing,
                 )
             )
 
         return events
 
+    def _accumulate_tool_calls(self, delta: dict[str, Any]) -> None:
+        """Take in the pieces of tool calls of one chunk. A subclass can leave some out."""
+        self._tool_calls.add(delta)
+
     def failure_usage(self) -> StreamFailureUsage | None:
         return self._failure.snapshot()
 
-    def decode_failure(self) -> ErrorEvent:
+    def decode_failure(self, message: str = "The stream contained invalid JSON.") -> ErrorEvent:
         return ErrorEvent(
             code="stream_decode_error",
-            message="The stream contained invalid JSON.",
+            message=message,
             recoverable=False,
             failure_usage=self.failure_usage(),
         )
-
-    def _accumulate_tool_calls(self, delta: dict[str, Any]) -> None:
-        """Merge tool-call fragments by index.
-
-        The id and name arrive on the FIRST fragment only and the arguments
-        arrive a few characters at a time, so each field is written only when
-        the chunk actually carries it -- overwriting the name with an empty
-        string on the second fragment is how a tool call ends up nameless.
-        """
-        calls = delta.get("tool_calls")
-
-        if not isinstance(calls, list):
-            return
-
-        for raw in calls:
-            if not isinstance(raw, dict):
-                continue
-
-            index = _number(raw.get("index"))
-            function = raw.get("function")
-            function = function if isinstance(function, dict) else {}
-            existing = self._tool_calls.get(index, {"id": "", "name": "", "args": ""})
-
-            self._tool_calls[index] = {
-                "id": _string(raw.get("id")) or existing["id"],
-                "name": _string(function.get("name")) or existing["name"],
-                "args": ToolCall.append_argument_fragment(
-                    existing["args"], function.get("arguments")
-                ),
-            }
 
 
 def _delta_text(delta: dict[str, Any]) -> str:

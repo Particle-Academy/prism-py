@@ -34,6 +34,9 @@ class StructuredResponse:
     tool_calls: tuple[ToolCall, ...] = ()
     provider_tool_calls: tuple[ProviderToolCall, ...] = ()
     tool_results: tuple[ToolResult, ...] = ()
+    # Any step lacked usage: the counts in ``usage`` are then not real and
+    # must not be read as zero cost.
+    usage_missing: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -58,4 +61,5 @@ class StructuredResponse:
             "tool_results": [result.to_dict() for result in self.tool_results],
             "additional_content": dict(self.additional_content),
             "raw": None if self.raw is None else dict(self.raw),
+            **({"usage_missing": True} if self.usage_missing else {}),
         }

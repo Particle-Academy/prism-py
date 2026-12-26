@@ -30,7 +30,16 @@ from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
 from prism.providers.openai.response import validate_response_body
-from prism.providers.replay_guards import build_id_keyed_messages
+from prism.providers.replay_guards import (
+    build_id_keyed_messages,
+    close_received_calls,
+    received_call_ids,
+    received_tool_name,
+    refuse_calls_sharing_an_id,
+    refuse_calls_that_could_not_follow,
+    refuse_invalid_tool_names,
+    refuse_unclear_reply,
+)
 from prism.providers.support import data_uri
 from prism.structured.request import StructuredRequest
 from prism.text.request import Request
@@ -47,6 +56,7 @@ from prism.value_objects.messages import (
     ToolResultMessage,
     UserMessage,
 )
+from prism.value_objects.usage import usage_counts_missing
 
 __all__ = [
     "build_chat_request_body",
@@ -163,7 +173,7 @@ def map_chat_messages(
 
     A tool call a later result answers on the wire is sent with no arguments
     if its own could not be parsed, and one nobody answers is refused. The
-    pairing is checked on the messages built (see
+    conversation is otherwise sent as it is stored (see
     :func:`build_id_keyed_messages`). A user message's attributes are never
     sent here, and reserved ones are still refused, so a request is refused or
     accepted the same way whichever API format carries it.
@@ -266,6 +276,7 @@ def map_chat_tools(tools: Sequence[Tool]) -> list[dict[str, Any]] | None:
     if not tools:
         return None
 
+    refuse_invalid_tool_names(tools)
     return [
         {
             "type": "function",
@@ -320,16 +331,19 @@ def parse_chat_response(
     rate_limits: Sequence[ProviderRateLimit] = (),
     *,
     structured: bool = False,
+    call_ids_restart: bool = False,
 ) -> Response:
     """A chat-completions body as a :class:`Response`, with no HTTP involved.
 
     :raises PrismError: ``provider_response_error`` for an empty body, an
         ``error`` object, a refusal, or (text only) a finish reason other than
         stop or length -- the reference raises for those rather than returning a
-        filtered answer as if it were complete; ``tool_loop_not_supported`` for
-        a reply that finished on tool calls, before any second request.
+        filtered answer as if it were complete; ``duplicate_tool_call_id`` when
+        two of its calls share an id; ``tool_loop_not_supported`` for a reply
+        that finished on tool calls, before any second request.
     """
     validate_response_body(data)
+    refuse_unclear_reply(data)
 
     refusal = data_get(data, "choices.0.message.refusal")
     if isinstance(refusal, str) and refusal != "":
@@ -337,11 +351,18 @@ def parse_chat_response(
 
     finish_reason = map_chat_finish_reason(data_get(data, "choices.0.finish_reason", ""))
 
+    if not structured and finish_reason not in (
+        FinishReason.STOP,
+        FinishReason.LENGTH,
+        FinishReason.TOOL_CALLS,
+    ):
+        raise PrismError.provider_response_error("OpenAI: unhandled finish reason")
+
+    calls = _received_calls(data_get(data, "choices.0.message.tool_calls"))
+    refuse_calls_sharing_an_id([call.get("id") for call in calls])
+
     if finish_reason is FinishReason.TOOL_CALLS:
         raise PrismError.tool_loop_not_supported()
-
-    if not structured and finish_reason not in (FinishReason.STOP, FinishReason.LENGTH):
-        raise PrismError.provider_response_error("OpenAI: unhandled finish reason")
 
     content = data_get(data, "choices.0.message.content")
 
@@ -350,10 +371,15 @@ def parse_chat_response(
         Step(
             text=content if isinstance(content, str) else "",
             finish_reason=finish_reason,
-            tool_calls=map_chat_tool_calls(data_get(data, "choices.0.message.tool_calls")),
+            tool_calls=close_received_calls(
+                map_chat_tool_calls(calls, request.messages, call_ids_restart), finish_reason
+            ),
             tool_results=[],
             provider_tool_calls=[],
             usage=chat_usage(data_get(data, "usage")),
+            usage_missing=usage_counts_missing(
+                data.get("usage"), ("prompt_tokens", "completion_tokens")
+            ),
             meta=Meta(
                 id=_string(data.get("id")),
                 model=_string(data.get("model")),
@@ -366,23 +392,39 @@ def parse_chat_response(
         )
     )
 
-    return builder.to_response()
+    response = builder.to_response()
+    refuse_calls_that_could_not_follow(
+        AssistantMessage(response.text, response.tool_calls, response.additional_content),
+        request.messages,
+        map_chat_messages,
+    )
+    return response
 
 
-def map_chat_tool_calls(calls: Any) -> list[ToolCall]:
-    """Tool calls as the model sent them: the arguments kept as the JSON string."""
-    if not isinstance(calls, list):
-        return []
+def map_chat_tool_calls(
+    calls: Any, history: Sequence[Message] = (), call_ids_restart: bool = False
+) -> list[ToolCall]:
+    """Tool calls as the model sent them: the arguments kept as the JSON string.
 
+    ``history`` is the request's messages: a minted id is distinct from them.
+    With ``call_ids_restart`` every call is given one.
+    """
+    received = _received_calls(calls)
+    ids = received_call_ids(
+        [_string(call.get("id")) for call in received], history, restart=call_ids_restart
+    )
     return [
         ToolCall(
-            id=_string(call.get("id")),
-            name=_string(data_get(call, "function.name")),
+            id=call_id,
+            name=received_tool_name(data_get(call, "function.name")),
             arguments=ToolCall.storable_arguments(data_get(call, "function.arguments")),
         )
-        for call in calls
-        if isinstance(call, dict)
+        for call_id, call in zip(ids, received, strict=True)
     ]
+
+
+def _received_calls(calls: Any) -> list[dict[str, Any]]:
+    return [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
 
 
 def chat_usage(usage: Any) -> Usage:

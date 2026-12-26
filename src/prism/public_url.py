@@ -6,6 +6,7 @@ import ipaddress
 import re
 import socket
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -29,11 +30,10 @@ class DnsHostResolver:
 
 
 # Every range a guarded fetch refuses, spelled identically in all three languages
-# rather than delegated to a language's IP helpers (G-89): Python's is_global is
-# version-dependent, and PHP's filter_var flags missed CGNAT, where Alibaba
-# Cloud's metadata endpoint lives. As in TypeScript, every IPv4-compatible IPv6
-# spelling is refused consistently, SIIT IPv4-translated (::ffff:0:0:0/96)
-# included.
+# rather than delegated to a language's IP helpers: Python's is_global is
+# version-dependent, so the ranges are listed here explicitly, CGNAT included.
+# As in TypeScript, every IPv4-compatible IPv6 spelling is refused
+# consistently, SIIT IPv4-translated (::ffff:0:0:0/96) included.
 _BLOCKED = tuple(
     ipaddress.ip_network(cidr)
     for cidr in (
@@ -115,21 +115,32 @@ def _assert_public_address(address: str) -> None:
         )
 
 
+def _literal_address(host: str) -> str | None:
+    """The address a host is written as, or ``None`` for a name."""
+    with suppress(ValueError):
+        ipaddress.ip_address(host)
+        return host
+    # libc also accepts shortened, integer, octal and hex IPv4 literals.
+    # inet_aton performs no DNS; check their actual address before a socket.
+    with suppress(OSError):
+        return socket.inet_ntoa(socket.inet_aton(host))
+    return None
+
+
 def assert_public_url(url: str, resolver: HostResolver) -> tuple[str, ...]:
     """Check scheme, literal and every DNS answer before pinning the connection."""
-    try:
-        if not re.match(r"^https?://", url, re.IGNORECASE):
-            raise ValueError("Not an absolute HTTP URL")
-        parsed = urlsplit(url)
-        host = parsed.hostname
-        # Validate the port too, before passing malformed input to transport.
-        _ = parsed.port
-        if not host or any(ord(char) <= 32 for char in url):
-            raise ValueError("Invalid HTTP URL")
-    except ValueError:
+    host = None
+    with suppress(ValueError):
+        if re.match(r"^https?://", url, re.IGNORECASE):
+            parsed = urlsplit(url)
+            # Validate the port too, before passing malformed input to transport.
+            _ = parsed.port
+            host = parsed.hostname
+    if not host or any(ord(char) <= 32 for char in url):
+        # Raised here, so it does not carry the parser's error, which quotes the url.
         raise PrismError(
             ErrorCode.SCHEME_NOT_ALLOWED, "A guarded fetch needs an absolute http or https URL."
-        ) from None
+        )
     # urllib percent-decodes the host before it connects, and URL parsers split
     # a backslash in different places, so a host holding either would be
     # checked as one name and contacted as another.
@@ -139,26 +150,17 @@ def assert_public_url(url: str, resolver: HostResolver) -> tuple[str, ...]:
             ErrorCode.PRIVATE_ADDRESS_REFUSED,
             "A guarded fetch refuses a host written with escapes or a backslash.",
         )
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        # libc also accepts shortened, integer, octal and hex IPv4 literals.
-        # inet_aton performs no DNS; check their actual address before a socket.
-        try:
-            literal = socket.inet_ntoa(socket.inet_aton(host))
-        except OSError:
-            addresses = tuple(resolver.resolve(host))
-            if not addresses:
-                raise PrismError(
-                    ErrorCode.HOST_DID_NOT_RESOLVE,
-                    "The hostname did not resolve to a verifiable public address.",
-                ) from None
-            for address in addresses:
-                _assert_public_address(address)
-            return addresses
-        else:
-            _assert_public_address(literal)
-            return (literal,)
-    else:
-        _assert_public_address(host)
-        return (host,)
+    literal = _literal_address(host)
+    if literal is not None:
+        _assert_public_address(literal)
+        return (literal,)
+    # Outside any handler, so no error below carries a parser's, which quotes the host.
+    addresses = tuple(resolver.resolve(host))
+    if not addresses:
+        raise PrismError(
+            ErrorCode.HOST_DID_NOT_RESOLVE,
+            "The hostname did not resolve to a verifiable public address.",
+        )
+    for address in addresses:
+        _assert_public_address(address)
+    return addresses

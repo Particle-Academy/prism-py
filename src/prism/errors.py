@@ -46,7 +46,7 @@ class ErrorCode(str, Enum):
     TOO_MANY_REDIRECTS = "too_many_redirects"
     #: A per-call provider url host is not ASCII; give an international name in punycode.
     NON_ASCII_HOST_USE_PUNYCODE = "non_ascii_host_use_punycode"
-    #: A guarded fetch's answer was larger than ``max_bytes`` (G-90).
+    #: A guarded fetch's answer was larger than ``max_bytes``.
     MEDIA_TOO_LARGE = "media_too_large"
     UNFETCHABLE_MEDIA = "unfetchable_media"
     #: A user message's additional attributes set a field that decides its role or content.
@@ -57,8 +57,11 @@ class ErrorCode(str, Enum):
     UNRESOLVED_TOOL_RESULT = "unresolved_tool_result"
     #: A tool call's or result's id is not well-formed text, or is empty where one is required.
     INVALID_TOOL_CALL_ID = "invalid_tool_call_id"
+    #: A tool offered to the model has a name that is not a string, is empty, or is invisible.
+    INVALID_TOOL_NAME = "invalid_tool_name"
     #: Replayed stored provider content could be read as something other than what was checked.
     UNREPLAYABLE_STORED_CONTENT = "unreplayable_stored_content"
+    INVALID_REQUEST_HEADER = "invalid_request_header"
 
 
 class PrismError(Exception):
@@ -192,6 +195,32 @@ class PrismError(Exception):
         )
 
     @classmethod
+    def shared_tool_call_id(cls) -> PrismError:
+        """For a reply, on arrival. Names no ids, arguments or content."""
+        return cls(
+            ErrorCode.DUPLICATE_TOOL_CALL_ID,
+            "A provider step gives two of its calls the same id, so the step was refused.",
+        )
+
+    @classmethod
+    def unclear_tool_call(cls) -> PrismError:
+        """For a reply, on arrival. Names no keys, arguments or content."""
+        return cls(
+            ErrorCode.UNREPLAYABLE_STORED_CONTENT,
+            "A provider step holds a key that could be read as another field, so the step "
+            "was refused.",
+        )
+
+    @classmethod
+    def used_tool_call_id(cls) -> PrismError:
+        """For a reply, on arrival. Names no ids, arguments or content."""
+        return cls(
+            ErrorCode.DUPLICATE_TOOL_CALL_ID,
+            "A provider step gives a call the id of an earlier call in this conversation, "
+            "so the step was refused.",
+        )
+
+    @classmethod
     def unresolved_tool_result(cls) -> PrismError:
         return cls(
             ErrorCode.UNRESOLVED_TOOL_RESULT,
@@ -205,7 +234,51 @@ class PrismError(Exception):
         return cls(
             ErrorCode.INVALID_TOOL_CALL_ID,
             "A tool call or tool result in this request has an id that is not a string, or "
-            "is empty where an id is required, so it could not be paired.",
+            "is empty where an id is required, so it could not be paired. If a stored message "
+            "holds it, remove that call and its result, then send again.",
+        )
+
+    @classmethod
+    def unnamed_tool_call(cls) -> PrismError:
+        """For a reply, on arrival. Names no ids, arguments or content."""
+        return cls(
+            ErrorCode.INVALID_TOOL_CALL_ID,
+            "The model's reply holds a tool call that does not name a tool, so the reply was "
+            "refused and none of its calls was handed over.",
+        )
+
+    @classmethod
+    def invalid_tool_name(cls) -> PrismError:
+        """Names no tool."""
+        return cls(
+            ErrorCode.INVALID_TOOL_NAME,
+            "A tool in this request has a name that is not a string, is empty, or is made "
+            "only of invisible characters, so the model could not call it by name.",
+        )
+
+    @classmethod
+    def invalid_request_header(cls, provider: str, setting: str) -> PrismError:
+        """Names the setting, never its value."""
+        return cls(
+            ErrorCode.INVALID_REQUEST_HEADER,
+            f"The {provider} {setting} contains a character that can't be sent in a request "
+            "header. The request was not sent.",
+        )
+
+    @classmethod
+    def blank_api_key(cls, provider: str) -> PrismError:
+        return cls(
+            ErrorCode.INVALID_REQUEST_HEADER,
+            f"The {provider} API key is empty after white space was cut. The request was not sent.",
+        )
+
+    @classmethod
+    def unplaced_fallback_call(cls) -> PrismError:
+        return cls(
+            ErrorCode.UNREPLAYABLE_STORED_CONTENT,
+            "A stored reply switched models partway, and a tool call stored with it cannot be "
+            "placed after the switch, so it cannot be told apart from a call of the model that "
+            "declined the turn. Nothing was sent.",
         )
 
     @classmethod

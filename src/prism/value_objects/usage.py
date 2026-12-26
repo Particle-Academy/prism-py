@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["Usage"]
+__all__ = ["Usage", "usage_counts_missing"]
+
+
+def usage_counts_missing(usage: Any, keys: Sequence[str]) -> bool:
+    """Whether the provider's usage object lacks a count a response is billed by.
+
+    ``keys`` are the provider's names for the input and the output count. A
+    count is present when it is an integer; one present and equal to 0 is a
+    count. Cache counts are never among ``keys``: an absent one is not
+    missing usage.
+    """
+    if not isinstance(usage, Mapping):
+        return True
+    return any(
+        not isinstance(usage.get(key), int) or isinstance(usage.get(key), bool) for key in keys
+    )
 
 
 @dataclass

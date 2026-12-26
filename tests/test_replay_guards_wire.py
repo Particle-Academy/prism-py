@@ -16,7 +16,7 @@ Grouped by guarantee:
 - ``malformed_tool_call_arguments``: arguments that cannot be parsed go out
   as ``{}`` only once a result answers the call on the provider's wire;
 - ``duplicate_tool_call_id`` and ``unresolved_tool_result`` (Anthropic and
-  OpenAI Responses), turn-scoped pairing (Chat Completions and Mistral);
+  OpenAI Responses); Chat Completions and Mistral are sent what is stored;
 - ``unreplayable_stored_content``: stored blocks and items a lenient decoder
   could read as something other than what was checked;
 - a replayed turn still sends the calls its stored content lacks.
@@ -29,6 +29,12 @@ from typing import Any
 
 import pytest
 from tests.replay_wire import ENTRIES, ROUTES, send, wire_messages
+from tests.test_an_id_used_again_in_a_later_step import (
+    BY_ID_ALONE,
+    as_stored,
+    pairs,
+    refused_or_as_stored,
+)
 
 from prism.value_objects import ToolCall, ToolResult
 from prism.value_objects.messages import (
@@ -68,6 +74,10 @@ def _result(
     return ToolResult(call_id, name, {"q": 1}, content, result_id)
 
 
+#: The answer that records that a call of tool ``f`` had unusable arguments.
+RECORDED = "Tool call arguments for tool f are not valid JSON"
+
+
 def _refused(outcome: Any, code: str) -> None:
     assert outcome.refused == code, f"expected {code}, got {outcome.refused or outcome.body}"
     assert outcome.requests == 0, "nothing is sent before a refusal"
@@ -88,17 +98,20 @@ def _blocks(body: dict[str, Any]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 INVALID_IDS: list[tuple[str, list[Message]]] = [
-    ("call id None", _turn([_call(None)], [_result(None)])),
     ("call id int", _turn([_call(1)], [_result(1)])),
     ("call id object", _turn([_call({"a": 1})], [_result({"a": 1})])),
     ("call id bool", _turn([_call(True)], [_result(True)])),
+    ("call id high surrogate", _turn([_call("c" + HIGH)], [_result("c" + HIGH)])),
+    ("call id low surrogate", _turn([_call("c" + LOW)], [_result("c" + LOW)])),
+    ("two lone surrogates", _turn([_call(HIGH), _call(LOW)], [_result(HIGH), _result(LOW)])),
+]
+#: Chat Completions and Mistral are sent no result id, and an id of ``None`` as it is.
+INVALID_WHERE_CHECKED: list[tuple[str, list[Message]]] = [
+    ("call id None", _turn([_call(None)], [_result(None)])),
     ("call result id empty", _turn([_call("call_1", result_id="")], [_result("call_1")])),
     ("call result id int", _turn([_call("call_1", result_id=7)], [_result("call_1")])),
     ("result id int", _turn([_call("call_1")], [_result("call_1", result_id=7)])),
     ("result call id None", _turn([_call("call_1")], [_result(None)])),
-    ("call id high surrogate", _turn([_call("c" + HIGH)], [_result("c" + HIGH)])),
-    ("call id low surrogate", _turn([_call("c" + LOW)], [_result("c" + LOW)])),
-    ("two lone surrogates", _turn([_call(HIGH), _call(LOW)], [_result(HIGH), _result(LOW)])),
     ("result id surrogate", _turn([_call("call_1")], [_result("call_1", result_id="r" + HIGH)])),
     ("call result id surrogate", _turn([_call("call_1", result_id=LOW)], [_result("call_1")])),
 ]
@@ -115,6 +128,19 @@ def test_an_id_that_is_not_well_formed_text_is_refused(
     _refused(send(route, messages, entry=entry), "invalid_tool_call_id")
 
 
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    ("label", "messages"),
+    INVALID_WHERE_CHECKED,
+    ids=[label for label, _ in INVALID_WHERE_CHECKED],
+)
+def test_a_missing_id_or_an_invalid_result_id_is_refused_or_sent_as_stored(
+    route: str, entry: str, label: str, messages: list[Message]
+) -> None:
+    refused_or_as_stored(route, entry, messages, "invalid_tool_call_id")
+
+
 @pytest.mark.parametrize("route", ROUTES)
 def test_an_id_holding_an_astral_character_is_still_sent(route: str) -> None:
     call_id = "call_\U0001f600"
@@ -127,7 +153,9 @@ def test_the_refusals_name_no_id() -> None:
     from prism.providers.replay_guards import refuse_invalid_tool_call_ids
 
     with pytest.raises(Exception) as raised:
-        refuse_invalid_tool_call_ids(_turn([_call("secret_" + HIGH)], [_result("secret_" + HIGH)]))
+        refuse_invalid_tool_call_ids(
+            _turn([_call("secret_" + HIGH)], [_result("secret_" + HIGH)]), "id"
+        )
     assert getattr(raised.value, "code", None) == "invalid_tool_call_id"
     assert "secret" not in str(raised.value)
 
@@ -254,13 +282,15 @@ def test_a_malformed_call_whose_only_result_comes_before_it_is_refused(route: st
         AssistantMessage("", [_call("call_1", "{bad")]),
         UserMessage("x"),
     ]
-    _refused(send(route, messages), "malformed_tool_call_arguments")
+    # The result answers no call sent before it, and that refusal comes before
+    # a call whose arguments could not be parsed. Where the result is sent as
+    # stored, the call is still without one.
+    code = "malformed_tool_call_arguments" if route in BY_ID_ALONE else "unresolved_tool_result"
+    _refused(send(route, messages), code)
 
 
 @pytest.mark.parametrize("route", ["chat_completions", "mistral"])
-def test_a_result_answers_only_the_nearest_turn_holding_its_id(route: str) -> None:
-    # A server numbering each turn's calls from call_0: the later result
-    # answers the later call, never the older malformed one.
+def test_a_result_after_two_turns_holding_its_id_lets_both_go_out(route: str) -> None:
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage("", [_call("call_0", "{bad")]),
@@ -269,19 +299,20 @@ def test_a_result_answers_only_the_nearest_turn_holding_its_id(route: str) -> No
         ToolResultMessage([_result("call_0")]),
         UserMessage("x"),
     ]
-    _refused(send(route, messages), "malformed_tool_call_arguments")
+    assert pairs(route, send(route, messages)) == as_stored(messages)
 
 
 @pytest.mark.parametrize("route", ["chat_completions", "mistral"])
-def test_a_result_naming_an_id_two_calls_of_its_turn_share_answers_neither(route: str) -> None:
+def test_a_result_naming_an_id_two_calls_of_its_turn_share_lets_both_go_out(route: str) -> None:
     messages = _turn([_call("call_0", "{bad"), _call("call_0")], [_result("call_0")])
-    _refused(send(route, messages), "malformed_tool_call_arguments")
+    assert pairs(route, send(route, messages)) == as_stored(messages)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize("route", ROUTES)
 def test_an_answered_malformed_call_is_sent_with_empty_arguments(route: str, entry: str) -> None:
-    outcome = send(route, _turn([_call("call_1", "{bad")], [_result("call_1")]), entry=entry)
+    messages = _turn([_call("call_1", "{bad")], [_result("call_1", content=RECORDED)])
+    outcome = send(route, messages, entry=entry)
     assert outcome.body is not None
     sent = json.dumps(outcome.body)
     assert "{bad" not in sent
@@ -292,7 +323,7 @@ def test_ids_repeating_across_turns_pair_turn_by_turn(route: str) -> None:
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage("", [_call("call_0", "{bad")]),
-        ToolResultMessage([_result("call_0", content="first")]),
+        ToolResultMessage([_result("call_0", content=RECORDED)]),
         AssistantMessage("", [_call("call_0", {"q": 2})]),
         ToolResultMessage([_result("call_0", content="second")]),
         UserMessage("x"),
@@ -303,7 +334,7 @@ def test_ids_repeating_across_turns_pair_turn_by_turn(route: str) -> None:
     assert [m["role"] for m in turns] == ["assistant", "tool", "assistant", "tool"]
     assert json.loads(turns[0]["tool_calls"][0]["function"]["arguments"]) == {}
     assert json.loads(turns[2]["tool_calls"][0]["function"]["arguments"]) == {"q": 2}
-    assert [turns[1]["content"], turns[3]["content"]] == ["first", "second"]
+    assert [turns[1]["content"], turns[3]["content"]] == [RECORDED, "second"]
 
 
 # ---------------------------------------------------------------------------
@@ -314,17 +345,6 @@ DUPLICATES: list[tuple[str, list[Message]]] = [
     (
         "two calls of one turn",
         _turn([_call("a", {"q": 1}), _call("a", {"q": 2})], [_result("a")]),
-    ),
-    (
-        "two calls across turns",
-        [
-            UserMessage("q"),
-            AssistantMessage("", [_call("a", {"q": 1})]),
-            ToolResultMessage([_result("a", content="one")]),
-            AssistantMessage("", [_call("a", {"q": 2})]),
-            ToolResultMessage([_result("a", content="two")]),
-            UserMessage("x"),
-        ],
     ),
     (
         "two results",
@@ -340,6 +360,25 @@ def test_two_calls_or_results_sharing_an_id_are_refused(
     route: str, entry: str, label: str, messages: list[Message]
 ) -> None:
     _refused(send(route, messages, entry=entry), "duplicate_tool_call_id")
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("route", ["anthropic", "openai"])
+def test_an_id_used_again_after_its_result_is_sent(route: str, entry: str) -> None:
+    messages: list[Message] = [
+        UserMessage("q"),
+        AssistantMessage("", [_call("a", {"q": 1})]),
+        ToolResultMessage([_result("a", content="one")]),
+        AssistantMessage("", [_call("a", {"q": 2})]),
+        ToolResultMessage([_result("a", content="two")]),
+        UserMessage("x"),
+    ]
+    assert pairs(route, send(route, messages, entry=entry)) == [
+        ("call", "a", {"q": 1}),
+        ("result", "a", "one"),
+        ("call", "a", {"q": 2}),
+        ("result", "a", "two"),
+    ]
 
 
 def test_anthropic_a_stored_tool_use_that_is_not_the_call_is_a_duplicate() -> None:
@@ -416,12 +455,23 @@ def test_openai_a_result_that_names_no_single_call_is_refused(
     entry: str, label: str, messages: list[Message]
 ) -> None:
     outcome = send("openai", messages, entry=entry)
-    assert outcome.refused in ("unresolved_tool_result", "duplicate_tool_call_id"), outcome
+    # An empty result id is the key the result is sent under: an empty key.
+    allowed = (
+        ("invalid_tool_call_id",)
+        if label == "an empty result id"
+        else ("unresolved_tool_result", "duplicate_tool_call_id")
+    )
+    assert outcome.refused in allowed, outcome
     assert outcome.requests == 0
 
 
 def test_openai_a_results_only_request_passes_a_result_id_through() -> None:
-    outcome = send("openai", [UserMessage("q"), ToolResultMessage([_result("fc_x", "call_x")])])
+    # The request continues a stored response, whose calls it answers.
+    outcome = send(
+        "openai",
+        [UserMessage("q"), ToolResultMessage([_result("fc_x", "call_x")])],
+        provider_options={"previous_response_id": "resp_0"},
+    )
     (output,) = _openai_items(outcome, "function_call_output")
     assert output["call_id"] == "call_x"
 
@@ -564,10 +614,12 @@ def test_anthropic_a_stored_malformed_tool_use_nothing_answers_is_refused() -> N
         "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
     }
     messages = [UserMessage("q"), AssistantMessage("", [], stored), UserMessage("x")]
-    _refused(send("anthropic", messages), "malformed_tool_call_arguments")
+    # It holds no call and nothing answers it: refused as stored content, a
+    # refusal that comes before a call whose arguments could not be parsed.
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
 
 
-def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input() -> None:
+def test_anthropic_a_stored_malformed_tool_use_no_call_holds_is_refused_though_answered() -> None:
     stored = {
         "content_blocks": [{"type": "tool_use", "id": "toolu_x", "name": "f", "input": "{bad"}]
     }
@@ -576,10 +628,7 @@ def test_anthropic_a_stored_malformed_tool_use_answered_is_sent_with_empty_input
         AssistantMessage("", [], stored),
         ToolResultMessage([_result("toolu_x")]),
     ]
-    outcome = send("anthropic", messages)
-    assert outcome.body is not None
-    (use,) = [b for b in _blocks(outcome.body) if b["type"] == "tool_use"]
-    assert use["input"] == {}
+    _refused(send("anthropic", messages), "unreplayable_stored_content")
 
 
 def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() -> None:
@@ -595,7 +644,9 @@ def test_openai_a_stored_malformed_function_call_nothing_answers_is_refused() ->
         AssistantMessage("", [], {"output_items": [item]}),
         UserMessage("x"),
     ]
-    _refused(send("openai", messages), "malformed_tool_call_arguments")
+    # It holds no call of its turn, so it is refused as stored content the
+    # turn never made, before its arguments are read.
+    _refused(send("openai", messages), "unreplayable_stored_content")
 
 
 # ---------------------------------------------------------------------------
@@ -806,40 +857,11 @@ def test_the_built_request_check_sends_a_stand_in_a_tool_message_answers() -> No
     from prism.providers.replay_guards import build_id_keyed_messages
 
     built = build_id_keyed_messages(
-        _turn([_call("call_1", "{bad")], [_result("call_1")]), [], _id_keyed_mapper("tool")
+        _turn([_call("call_1", "{bad")], [_result("call_1", content=RECORDED)]),
+        [],
+        _id_keyed_mapper("tool"),
     )
     assert json.loads(built[1]["tool_calls"][0]["function"]["arguments"]) == {}
-
-
-@pytest.mark.parametrize("role", ["user", "assistant", "system"])
-def test_the_built_request_check_refuses_when_no_tool_message_answers_on_the_wire(
-    role: str,
-) -> None:
-    # The conversation answers the call; the request BUILT does not.
-    from prism.errors import PrismError
-    from prism.providers.replay_guards import build_id_keyed_messages
-
-    with pytest.raises(PrismError) as raised:
-        build_id_keyed_messages(
-            _turn([_call("call_1", "{bad")], [_result("call_1")]), [], _id_keyed_mapper(role)
-        )
-    assert raised.value.code == "malformed_tool_call_arguments"
-
-
-def test_the_built_request_check_refuses_a_stand_in_its_message_holds_twice() -> None:
-    from prism.errors import PrismError
-    from prism.providers.mistral.maps import _map_message
-    from prism.providers.replay_guards import build_id_keyed_messages
-
-    def doubled(message: Message) -> list[dict[str, Any]]:
-        mapped = _map_message(message)
-        if mapped and isinstance(mapped[0].get("tool_calls"), list):
-            mapped[0]["tool_calls"] = [*mapped[0]["tool_calls"], dict(mapped[0]["tool_calls"][0])]
-        return mapped
-
-    with pytest.raises(PrismError) as raised:
-        build_id_keyed_messages(_turn([_call("call_1", "{bad")], [_result("call_1")]), [], doubled)
-    assert raised.value.code == "malformed_tool_call_arguments"
 
 
 def _answered(messages: list[Message]) -> list[Any]:

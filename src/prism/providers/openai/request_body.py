@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from prism._php import is_truthy, where_not_null
 from prism.providers.openai.maps import map_messages, map_tool_choice, map_tools
+from prism.providers.replay_guards import is_empty_id, is_well_formed_id
 from prism.text.request import Request
+from prism.value_objects.messages import Message
 
-__all__ = ["build_request_body", "build_tools"]
+__all__ = ["build_input", "build_request_body", "build_tools"]
 
 
 def build_tools(request: Request) -> list[dict[str, Any]]:
@@ -27,6 +30,26 @@ def build_tools(request: Request) -> list[dict[str, Any]]:
     return [*provider_tools, *tools]
 
 
+def continues_stored_response(value: Any) -> bool:
+    """Whether a ``previous_response_id`` continues a stored response.
+
+    Only an id does: a well-formed string that is not empty (see
+    :func:`~prism.providers.replay_guards.is_empty_id`). Any other value
+    continues nothing, so no result may answer a call the request does not
+    carry. The value itself is sent as given.
+    """
+    return is_well_formed_id(value) and not is_empty_id(value)
+
+
+def build_input(request: Request, messages: Sequence[Message]) -> list[dict[str, Any]]:
+    """The ``input`` array of a request like this one, holding ``messages``."""
+    return map_messages(
+        messages,
+        request.system_prompts,
+        continues_stored_response(request.provider_option("previous_response_id")),
+    )
+
+
 def build_request_body(request: Request) -> dict[str, Any]:
     """Map a :class:`~prism.text.request.Request` onto the request body.
 
@@ -41,7 +64,7 @@ def build_request_body(request: Request) -> dict[str, Any]:
     """
     body: dict[str, Any] = {
         "model": request.model,
-        "input": map_messages(request.messages, request.system_prompts),
+        "input": build_input(request, request.messages),
         "max_output_tokens": request.max_tokens,
     }
 

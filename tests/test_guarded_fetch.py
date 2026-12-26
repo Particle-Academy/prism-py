@@ -229,7 +229,7 @@ def test_generated_failure_redacts_credentials_and_query() -> None:
             transport=transport, resolver=Resolver()
         )
     assert failure.value.code == "unfetchable_media"
-    assert str(failure.value) == "https://public.test/x?[redacted] responded 403."
+    assert str(failure.value) == "Could not fetch the media payload: the server responded 403."
     assert failure.value.body is None
 
 
@@ -493,3 +493,47 @@ def test_fetch_public_caps_at_32_mib_by_default() -> None:
         )
     assert caught.value.code == ErrorCode.MEDIA_TOO_LARGE
     assert transport.sent[0].max_body_bytes == 32 * 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    ("replies", "text"),
+    [
+        (
+            [(302, "http://10.0.0.1/a", b"")],
+            "The media URL redirected to a refused destination.",
+        ),
+        ([(302, "/dummy-path/next", b"")] * 3, "The media URL redirected more than 2 times."),
+        ([(302, "http://[bad", b"")], "The media URL redirected to an invalid URL."),
+        ([(404, "", b"")], "Could not fetch the media payload: the server responded 404."),
+        (
+            [(302, "/dummy-path/next", b""), (404, "", b"")],
+            "Could not fetch the media payload: the server responded 404.",
+        ),
+        ([(200, "9", b"abc")], "The media response declares 9 bytes, over the 3-byte cap."),
+        ([(200, "", b"four")], "The media response sent more than the 3-byte cap."),
+        ([(200, "3", b"four")], "The media response sent more than the 3-byte cap."),
+    ],
+    ids=[
+        "refused",
+        "endless",
+        "invalid",
+        "status",
+        "status-after-a-redirect",
+        "declared",
+        "sent",
+        "sent-more-than-declared",
+    ],
+)
+def test_no_media_error_holds_a_part_of_the_url(
+    replies: list[tuple[int, str, bytes]], text: str
+) -> None:
+    # A path can be a secret too, in a signed link.
+    answers = [
+        HttpResponse(status, body, {"Location" if status == 302 else "Content-Length": value})
+        for status, value, body in replies
+    ]
+    with pytest.raises(PrismError) as failure:
+        Image.from_url("https://public.test/dummy-path/a").fetch_public(
+            transport=FakeTransport(answers), resolver=Resolver(), max_redirects=2, max_bytes=3
+        )
+    assert str(failure.value) == text

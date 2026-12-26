@@ -77,7 +77,7 @@ def test_one_chunk_can_produce_several_events() -> None:
     # Returning only the first event would drop tokens silently.
     events = collect(ScriptedStreamTransport([chunk({"content": "Hi"})]))
 
-    assert len(events) == 3
+    assert len(events) == 5
     assert events[0].type() is StreamEventType.STREAM_START
     assert events[2].type() is StreamEventType.TEXT_DELTA
 

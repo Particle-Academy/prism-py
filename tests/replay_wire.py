@@ -64,8 +64,8 @@ def _refuse_network(*_args: Any, **_kwargs: Any) -> Any:
 def _no_network() -> Iterator[None]:
     """Name resolution and connections fail loudly for the whole call."""
     saved = (socket.getaddrinfo, socket.create_connection, socket.socket.connect)
-    socket.getaddrinfo = _refuse_network  # type: ignore[assignment]
-    socket.create_connection = _refuse_network  # type: ignore[assignment]
+    socket.getaddrinfo = _refuse_network
+    socket.create_connection = _refuse_network
     socket.socket.connect = _refuse_network  # type: ignore[method-assign]
     try:
         yield
@@ -80,6 +80,7 @@ class Outcome:
     refused: str | None = None
     requests: int = 0
     body: dict[str, Any] | None = None
+    raw: str = ""
 
 
 def _config(route: str, transport: _Recorder) -> dict[str, Any]:
@@ -100,6 +101,7 @@ def _drive(
     entry: str,
     system_prompts: list[Any] | None,
     recorder: _Recorder,
+    provider_options: dict[str, Any] | None = None,
 ) -> None:
     provider = "openai" if route == "chat_completions" else route
     pending: Any = Prism.structured() if entry == "structured" else Prism.text()
@@ -109,6 +111,8 @@ def _drive(
     pending.with_messages(messages)
     if system_prompts is not None:
         pending.with_system_prompts(system_prompts)
+    if provider_options is not None:
+        pending.with_provider_options(provider_options)
     if entry == "structured":
         pending.as_structured()
     elif entry == "stream":
@@ -123,12 +127,13 @@ def send(
     *,
     entry: str = "text",
     system_prompts: list[Any] | None = None,
+    provider_options: dict[str, Any] | None = None,
 ) -> Outcome:
     """Send ``messages`` on ``route`` through ``entry``; never reaches a network."""
     recorder = _Recorder()
     with _no_network():
         try:
-            _drive(route, messages, entry, system_prompts, recorder)
+            _drive(route, messages, entry, system_prompts, recorder, provider_options)
         except _Stop:
             pass
         except PrismError as error:
@@ -136,7 +141,8 @@ def send(
     assert len(recorder.sent) == 1, "exactly one request is recorded before the stop"
     body = recorder.sent[0].body
     assert body is not None
-    return Outcome(body=json.loads(body.decode("utf-8")))
+    raw = body.decode("utf-8")
+    return Outcome(body=json.loads(raw), raw=raw)
 
 
 def wire_messages(route: str, body: dict[str, Any]) -> list[dict[str, Any]]:

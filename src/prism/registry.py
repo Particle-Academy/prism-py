@@ -5,15 +5,19 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit
 
 from prism.errors import ErrorCode, PrismError
 from prism.per_call_url import assert_per_call_url
 from prism.providers.config import (
+    HEADER_ENDS,
     UNSET,
     _environment_value,
+    assert_call_ids_restart_format,
     assert_clean_url,
+    call_ids_restart_setting,
     configured_string,
     same_endpoint,
 )
@@ -153,6 +157,7 @@ def resolve_provider(key: str, config: dict[str, Any] | None = None) -> Provider
 
     :raises PrismError: with code ``unsupported_provider_action`` for a key no
         provider is registered under.
+    :raises ValueError: when the per-call config names ``call_ids_restart_per_reply``.
     """
     factory = _FACTORIES.get(key) or _default_factory(key)
 
@@ -163,6 +168,14 @@ def resolve_provider(key: str, config: dict[str, Any] | None = None) -> Provider
         )
 
     config = config or {}
+    # Whatever its value: which ids a server may repeat is not a call's to say.
+    if "call_ids_restart_per_reply" in config:
+        raise ValueError(
+            "call_ids_restart_per_reply is not a per-call setting: set it in the provider's"
+            " configure_providers() entry, or pass it to OpenAI() in a register_provider()"
+            " factory. If you use the built-in openai provider with your own url, give it such"
+            " an entry."
+        )
     # Before the factory runs, so a custom provider is held to the same rules.
     url = config.get("url")
     assert_clean_url(url)
@@ -275,6 +288,7 @@ _ENTRY_FIELDS = frozenset(
         "organization",
         "project",
         "allow_private_per_call_url",
+        "call_ids_restart_per_reply",
     }
 )
 
@@ -310,6 +324,7 @@ class _Entry(NamedTuple):
     project: str | None
     api_format: str
     allow_private_per_call_url: bool
+    call_ids_restart_per_reply: bool
 
 
 def configure_providers(entries: Mapping[str, Mapping[str, Any]], *, replace: bool = False) -> None:
@@ -318,8 +333,10 @@ def configure_providers(entries: Mapping[str, Mapping[str, Any]], *, replace: bo
     The library's equivalent of the reference's ``prism.providers.<name>``
     config. Each entry is ``{"driver": "openai-compatible", "url": ...}`` with
     optional ``api_key``, ``organization``, ``project``, ``api_format``
-    (``chat_completions``, the default, or ``responses``) and
-    ``allow_private_per_call_url``. It is then used like any provider:
+    (``chat_completions``, the default, or ``responses``),
+    ``allow_private_per_call_url`` and ``call_ids_restart_per_reply`` (``True``
+    gives every call received an id of its own; ``chat_completions`` only). It is
+    then used like any provider:
     ``Prism.text().using("my-vllm", "model")``.
 
     An entry's provider carries ONLY that entry's credentials. Nothing is read
@@ -386,8 +403,8 @@ def _check_entry(name: str, raw: object) -> _Entry:
     if any(field not in _ENTRY_FIELDS for field in raw):
         raise ValueError(
             f"The provider entry '{name}' has a field that is not a supported provider entry"
-            " field. The fields are driver, url, api_key, api_format, organization, project"
-            " and allow_private_per_call_url."
+            " field. The fields are driver, url, api_key, api_format, organization, project,"
+            " allow_private_per_call_url and call_ids_restart_per_reply."
         )
     driver = raw.get("driver")
     if not isinstance(driver, str) or driver != COMPATIBLE_DRIVER:
@@ -399,19 +416,24 @@ def _check_entry(name: str, raw: object) -> _Entry:
     url = _http_url(raw.get("url"))
     api_format = raw.get("api_format")
     allow_private = raw.get("allow_private_per_call_url")
+    restart = call_ids_restart_setting(raw.get("call_ids_restart_per_reply", UNSET))
     if allow_private is not None and not isinstance(allow_private, bool):
         raise ValueError(
             f"The provider entry '{name}' field 'allow_private_per_call_url' must be"
             " True, False or None."
         )
 
+    checked_format = "chat_completions" if api_format is None else _api_format(api_format)
+    assert_call_ids_restart_format(restart, checked_format)
+
     return _Entry(
         url=url,
         api_key=_credential(name, "api_key", raw.get("api_key")),
         organization=_credential(name, "organization", raw.get("organization")),
         project=_credential(name, "project", raw.get("project")),
-        api_format="chat_completions" if api_format is None else _api_format(api_format),
+        api_format=checked_format,
         allow_private_per_call_url=allow_private is True,
+        call_ids_restart_per_reply=restart,
     )
 
 
@@ -420,13 +442,13 @@ def _http_url(url: object) -> str:
     if not isinstance(url, str):
         raise ValueError(_INVALID_URL)
     assert_clean_url(url)
-    try:
-        parts = urlsplit(url)
-        parts.port  # noqa: B018 - parsing the port is the check
-    except ValueError:
-        # Not chained: the parser's own message quotes the url.
-        raise ValueError(_INVALID_URL) from None
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+    parts = None
+    with suppress(ValueError):
+        split = urlsplit(url)
+        split.port  # noqa: B018 - parsing the port is the check
+        parts = split
+    # Raised here, so it does not carry the parser's error, which quotes the url.
+    if parts is None or parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         raise ValueError(_INVALID_URL)
     return url
 
@@ -441,17 +463,19 @@ def _api_format(value: object) -> str:
 
 
 def _credential(name: str, field: str, value: object) -> str | None:
-    """None, or a string with no whitespace or control character. Never echoed."""
+    """None, or a string, its ends cut, with no whitespace or control. Never echoed."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError(f"The provider entry '{name}' field '{field}' must be a string or None.")
-    if any(ord(char) in _CREDENTIAL_FORBIDDEN for char in value):
+    kept = value.strip(HEADER_ENDS)
+    # A value with nothing but white space is a mistake, not "no credential".
+    if (value and not kept) or any(ord(char) in _CREDENTIAL_FORBIDDEN for char in kept):
         raise ValueError(
             f"The provider entry '{name}' field '{field}' must be a string without"
             " whitespace or control characters."
         )
-    return value
+    return kept
 
 
 def _compatible_policy(entry: _Entry) -> _UrlPolicy:
@@ -508,6 +532,7 @@ def _compatible_factory(entry: _Entry) -> ProviderFactory:
             transport=transport,
             stream_transport=stream_transport,
             timeout=timeout,
+            call_ids_restart_per_reply=entry.call_ids_restart_per_reply,
         )
 
     return build

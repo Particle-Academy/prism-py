@@ -25,10 +25,12 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Fetch the third-party allowlist
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/.github
           ref: 3ea248be6bbb57b4ccf258fb17d1a64608fce732
@@ -107,7 +109,7 @@ jobs:
         run: node .github/scripts/parity-pin.mjs
 
       - name: Checkout prism-parity
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-parity
           ref: ${{ steps.parity.outputs.sha }}
@@ -120,7 +122,7 @@ jobs:
       # fetched — a check that runs alongside the install reports on something
       # that has already happened. The list is fetched, never vendored, so there
       # is no copy here to drift.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 

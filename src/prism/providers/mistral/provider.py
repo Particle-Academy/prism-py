@@ -31,6 +31,8 @@ from prism.providers.config import (
     Unset,
     configured_url,
     inherits_environment_credentials,
+    key_header,
+    refuse_call_ids_restart,
     scoped_string,
 )
 from prism.providers.mistral.embeddings import build_embeddings_body, parse_embeddings_response
@@ -44,8 +46,10 @@ from prism.providers.mistral.request_body import (
 from prism.providers.mistral.response import parse_text_response
 from prism.providers.mistral.stream_events import MistralStreamMapper
 from prism.providers.openai.audio import build_transcription_form, parse_transcription_response
+from prism.providers.replay_guards import names_the_way_out
 from prism.streaming.events import ErrorEvent, StreamEvent
 from prism.streaming.failure_usage import failure_aware_sse
+from prism.streaming.shape import StreamShapeError
 from prism.structured.from_text import structured_from_text_response
 from prism.structured.request import StructuredRequest
 from prism.structured.response import StructuredResponse
@@ -86,7 +90,9 @@ class Mistral(Provider):
         transport: Transport | None = None,
         stream_transport: StreamTransport | None = None,
         timeout: float | None = None,
+        call_ids_restart_per_reply: object = UNSET,
     ) -> None:
+        refuse_call_ids_restart(call_ids_restart_per_reply, "Mistral")
         resolved_url = configured_url(url, "MISTRAL_URL", DEFAULT_URL)
         # Environment credentials belong to the environment's endpoint only.
         inherit = url is UNSET or inherits_environment_credentials(
@@ -98,6 +104,7 @@ class Mistral(Provider):
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
 
+    @names_the_way_out
     def text(self, request: Request) -> Response:
         decoded, headers = self._send(
             "chat/completions", build_request_body(request), request.client_options
@@ -105,6 +112,7 @@ class Mistral(Provider):
 
         return parse_text_response(request, decoded, parse_rate_limits(headers))
 
+    @names_the_way_out
     def structured(self, request: StructuredRequest) -> StructuredResponse:
         """Structured output through Mistral's JSON schema response format."""
         decoded, headers = self._send(
@@ -167,6 +175,7 @@ class Mistral(Provider):
 
         return parse_transcription_response(decoded)
 
+    @names_the_way_out
     def stream(self, request: Request) -> Iterator[StreamEvent]:
         """The same generation, delivered as it arrives.
 
@@ -199,32 +208,36 @@ class Mistral(Provider):
                 body=text,
             )
 
-        return self._events(response.chunks)
+        return self._events(response.chunks, request)
 
-    def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
+    def _events(self, chunks: Iterator[str], request: Request) -> Iterator[StreamEvent]:
         """One mapper per stream.
 
         It carries the message id, the accumulated text and half-assembled
         tool-call arguments; a shared instance would let two concurrent
         generations read each other's fragments.
         """
-        mapper = MistralStreamMapper()
+        mapper = MistralStreamMapper(request.messages)
 
         with closing(failure_aware_sse(chunks, mapper.failure_usage)) as payloads:
             for payload in payloads:
                 if isinstance(payload, ErrorEvent):
                     yield payload
                     continue
-                # Mistral closes with a literal `[DONE]`, which is not JSON. Parsing
-                # it yields an empty dict, which the mapper would read as a chunk.
-                if payload == "[DONE]":
-                    return
-
                 parsed = _stream_loads(payload)
                 if parsed is None:
                     yield mapper.decode_failure()
-                    break
-                yield from mapper.map(parsed)
+                    return
+                try:
+                    events = mapper.map(parsed)
+                except StreamShapeError as error:
+                    yield mapper.decode_failure(str(error))
+                    return
+                yield from events
+                if mapper.ended():
+                    return
+
+        yield from mapper.cut_off()
 
     # -- internals ---------------------------------------------------------
 
@@ -277,8 +290,8 @@ class Mistral(Provider):
         }
 
         # Omitted entirely when not configured, rather than sent empty.
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        if key := key_header("Mistral", self.api_key):
+            headers["Authorization"] = f"Bearer {key}"
 
         return headers
 
@@ -299,7 +312,7 @@ class Mistral(Provider):
 
         try:
             decoded = json.loads(text) if text else None
-        except ValueError:
+        except (ValueError, RecursionError):
             decoded = None
 
         if not isinstance(decoded, dict):
@@ -317,10 +330,12 @@ def _loads(text: str) -> dict[str, Any]:
 
 
 def _stream_loads(text: str) -> dict[str, Any] | None:
-    """Distinguish malformed JSON from an unknown, valid payload."""
+    """What a stream sent, None when it is no object. Nothing at all is an empty one."""
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
-    return parsed if isinstance(parsed, dict) else {}
+    if parsed in (None, "", []):
+        return {}
+    return parsed if isinstance(parsed, dict) else None

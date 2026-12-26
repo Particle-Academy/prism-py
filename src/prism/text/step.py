@@ -40,6 +40,9 @@ class Step:
     additional_content: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] | None = None
     tool_approval_requests: list[Any] = field(default_factory=list)
+    # The provider sent no input or output count for this step: the counts in
+    # ``usage`` are then not real and must not be read as zero cost.
+    usage_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -55,4 +58,5 @@ class Step:
             "additional_content": self.additional_content,
             "raw": self.raw,
             "tool_approval_requests": opaque_list(self.tool_approval_requests),
+            **({"usage_missing": True} if self.usage_missing else {}),
         }

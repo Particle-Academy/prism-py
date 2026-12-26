@@ -71,17 +71,16 @@ class RecordingTransport:
         return HttpResponse(status=200, body=canonical.encode(self.body).encode("utf-8"))
 
 
+def _recorded(name: str) -> str:
+    """The answer that records that a call of tool ``name`` had unusable arguments."""
+    return f"Tool call arguments for tool {name} are not valid JSON"
+
+
 def _answered(arguments: str) -> list[Any]:
     return [
         UserMessage("Weather?"),
         AssistantMessage("", [ToolCall("call_1", "weather", arguments, "call_1")]),
-        ToolResultMessage(
-            [
-                ToolResult(
-                    "call_1", "weather", {}, "Tool call arguments are not valid JSON", "call_1"
-                )
-            ]
-        ),
+        ToolResultMessage([ToolResult("call_1", "weather", {}, _recorded("weather"), "call_1")]),
         UserMessage("Again"),
     ]
 
@@ -188,7 +187,9 @@ def test_replays_a_stored_output_item_empty_once_answered() -> None:
                     [ToolCall("call_1", "weather", MALFORMED, "call_1")],
                     {"output_items": [item]},
                 ),
-                ToolResultMessage([ToolResult("call_1", "weather", {}, "failed", "call_1")]),
+                ToolResultMessage(
+                    [ToolResult("call_1", "weather", {}, _recorded("weather"), "call_1")]
+                ),
             ]
         )
     )
@@ -213,8 +214,11 @@ def test_replays_a_stored_output_item_empty_once_answered() -> None:
         ("{}", False),
         ("[]", False),
         ("null", False),
+        ("[null]", True),
+        ('"null"', True),
         ("", False),
         ("0", False),
+        ("1", True),
     ],
 )
 def test_classifies_arguments(arguments: str, malformed: bool) -> None:
@@ -226,7 +230,7 @@ def test_classifies_arguments(arguments: str, malformed: bool) -> None:
 
 @pytest.mark.parametrize(
     "arguments",
-    ["5", '"x"', "true", "false", "[1,2]", '{"0":"x"}', MALFORMED, {"0": "x"}],
+    ["5", '"x"', "true", "false", "[1,2]", '{"0":"x"}', MALFORMED, {"0": "x"}, "1", '"null"'],
 )
 def test_decoded_arguments_refuses_anything_but_named_values(arguments: Any) -> None:
     returned: Any = "nothing returned"
@@ -499,7 +503,8 @@ def test_streams_refuse_a_non_text_value(value: Any, no_network: None) -> None:
                     "name": "probe",
                     "arguments": value,
                 },
-            }
+            },
+            {"type": "response.completed", "response": {"status": "completed"}},
         ],
     )
     mistral = _streamed_call("mistral", _mistral_deltas([value]))
@@ -601,7 +606,7 @@ def test_parsers_refuse_a_non_text_value(provider: str, value: Any, no_network: 
     assert response.tool_calls[0].has_malformed_arguments() is True
 
 
-@pytest.mark.parametrize("form", ["", "0", "null", "[]"])
+@pytest.mark.parametrize("form", ["", "[]"])
 def test_mistral_replays_an_empty_form_as_an_object(form: str, no_network: None) -> None:
     transport = RecordingTransport("mistral")
     pending = (

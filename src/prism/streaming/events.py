@@ -168,13 +168,21 @@ class ErrorEvent(StreamEvent):
 class StreamEndEvent(StreamEvent):
     finish_reason: FinishReason = FinishReason.UNKNOWN
     usage: Usage | None = None
+    # The provider sent no input or output count: ``usage`` is then None or
+    # not real, and must not be read as zero cost.
+    usage_missing: bool = False
+    # What the provider sent beside the text: ``refusal``, the words of a
+    # refusal. Serialised as fields of the event.
+    additional_content: dict[str, Any] = field(default_factory=dict)
 
     def type(self) -> StreamEventType:
         return StreamEventType.STREAM_END
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            **self.additional_content,
             **super().to_dict(),
             "finish_reason": self.finish_reason.value,
             "usage": None if self.usage is None else self.usage.to_dict(),
+            **({"usage_missing": True} if self.usage_missing else {}),
         }

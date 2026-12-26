@@ -159,7 +159,7 @@ def parse_batch_results(body: str) -> tuple[BatchResultItem, ...]:
 
         try:
             decoded = _json.loads(trimmed)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
 
         if isinstance(decoded, dict):

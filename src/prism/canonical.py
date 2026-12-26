@@ -27,7 +27,10 @@ import json
 import math
 from typing import Any
 
-__all__ = ["encode", "normalize"]
+__all__ = ["encode", "normalize", "same_value"]
+
+#: Above it, two different whole numbers can be one float.
+_LARGEST_CERTAIN = 9007199254740991
 
 
 def normalize(value: Any) -> Any:
@@ -36,13 +39,18 @@ def normalize(value: Any) -> Any:
     The only rewrite is the integral-float one; everything else is passed
     through so the caller's key order and explicit ``None``s survive.
     """
+    return _rewritten(value, math.inf)
+
+
+def _rewritten(value: Any, largest: float) -> Any:
+    """:func:`normalize`, for floats up to ``largest``, either sign."""
     if value is None or isinstance(value, (str, bool, int)):
         # bool before int on purpose: bool is a subclass of int in Python and
         # must keep rendering as true/false.
         return value
 
     if isinstance(value, float):
-        if math.isfinite(value) and value.is_integer():
+        if math.isfinite(value) and value.is_integer() and abs(value) <= largest:
             return int(value)
         return value
 
@@ -51,18 +59,18 @@ def normalize(value: Any) -> Any:
     if isinstance(value, dict):
         mapped: dict[Any, Any] = {}
         for key, item in value.items():
-            mapped[key] = normalize(item)
+            mapped[key] = _rewritten(item, largest)
         return mapped
 
     if isinstance(value, (list, tuple)):
         items: list[Any] = []
         for item in value:
-            items.append(normalize(item))
+            items.append(_rewritten(item, largest))
         return items
 
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
-        return normalize(to_dict())
+        return _rewritten(to_dict(), largest)
 
     raise TypeError(f"{type(value).__name__} is not JSON encodable")
 
@@ -74,5 +82,29 @@ def encode(value: Any) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=False,
+        allow_nan=False,
+    )
+
+
+def same_value(left: Any, right: Any) -> bool:
+    """Whether two values are the same JSON value, object keys in any order.
+
+    List order counts and ``True`` is not ``1``. ``1.0`` is ``1``, but only up to
+    9007199254740991, either sign: a larger float may stand for more than one whole
+    number, so it is equal to a float alone. A value that cannot be encoded raises,
+    as :func:`encode` does.
+    """
+    return comparable(left, False) == comparable(right, False) or comparable(left) == comparable(
+        right
+    )
+
+
+def comparable(value: Any, sort_keys: bool = True) -> str:
+    """``value`` as text for comparing only, never for a request body."""
+    return json.dumps(
+        _rewritten(value, _LARGEST_CERTAIN),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=sort_keys,
         allow_nan=False,
     )

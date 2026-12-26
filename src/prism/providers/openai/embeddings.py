@@ -46,11 +46,13 @@ def parse_embeddings_response(raw_body: Any) -> EmbeddingsResponse:
     # reordering here would attach every vector to the wrong text.
     items.sort(key=_index)
 
+    tokens = _tokens(raw_body)
     return EmbeddingsResponse(
         embeddings=tuple(decode_embedding(item.get("embedding")) for item in items),
-        usage=EmbeddingsUsage(_tokens(raw_body)),
+        usage=EmbeddingsUsage(tokens),
         meta=Meta(id=_str(raw_body.get("id")), model=_str(raw_body.get("model"))),
         raw=raw_body,
+        usage_missing=tokens is None,
     )
 
 

@@ -478,7 +478,16 @@ def test_answered_garbled_arguments_replay_as_an_empty_object(wire: Wire) -> Non
     messages = [
         UserMessage("Delete a.txt."),
         AssistantMessage("", [ToolCall("call_1", "delete_file", "{not json")]),
-        ToolResultMessage([ToolResult("call_1", "delete_file", {}, "error: bad arguments")]),
+        ToolResultMessage(
+            [
+                ToolResult(
+                    "call_1",
+                    "delete_file",
+                    {},
+                    "Tool call arguments for tool delete_file are not valid JSON",
+                )
+            ]
+        ),
     ]
 
     Prism.text().using("my-vllm", "m").with_messages(messages).as_text()
@@ -812,4 +821,5 @@ def test_a_stream_cut_off_before_a_finish_reason_does_not_claim_stop(wire: Wire)
 
     end = events[-1]
     assert isinstance(end, StreamEndEvent)
-    assert end.finish_reason is FinishReason.UNKNOWN
+    assert end.finish_reason is FinishReason.ERROR
+    assert [e.code for e in events if isinstance(e, ErrorEvent)] == ["incomplete_stream"]

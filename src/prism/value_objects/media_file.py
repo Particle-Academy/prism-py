@@ -5,9 +5,10 @@ from __future__ import annotations
 import base64 as _base64
 import mimetypes
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, ClassVar, cast
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from prism._http_deadline import NetworkDeadline, resolve_in_thread
 from prism.errors import ErrorCode, PrismError
@@ -220,7 +221,7 @@ class Media:
         proxies for this guarded path, preserving that address binding and TLS
         hostname verification. Custom transports must honor resolved_addresses.
 
-        BOUNDED (G-90): the answer is refused with ``media_too_large`` past
+        BOUNDED: the answer is refused with ``media_too_large`` past
         ``max_bytes`` (default 32 MiB, the largest inline document the providers
         take). The transport is asked to read at most one byte past it, and a
         declared Content-Length over it is refused.
@@ -267,7 +268,7 @@ class Media:
                 }:
                     raise PrismError(
                         ErrorCode.REDIRECT_REFUSED,
-                        f"{_safe_url(self.url)} redirected to a refused destination.",
+                        "The media URL redirected to a refused destination.",
                     ) from None
                 raise
             response = client.send(
@@ -287,27 +288,35 @@ class Media:
                 if hop == max_redirects:
                     raise PrismError(
                         ErrorCode.TOO_MANY_REDIRECTS,
-                        f"{_safe_url(self.url)} redirected more than {max_redirects} times.",
+                        f"The media URL redirected more than {max_redirects} times.",
                     )
-                try:
-                    url = urljoin(url, location)
-                except ValueError:
+                joined = None
+                with suppress(ValueError):
+                    joined = urljoin(url, location)
+                if joined is None:  # Raised here, so it does not carry the parser's error.
                     raise PrismError(
                         ErrorCode.REDIRECT_REFUSED,
-                        f"{_safe_url(self.url)} redirected to an invalid URL.",
-                    ) from None
+                        "The media URL redirected to an invalid URL.",
+                    )
+                url = joined
                 continue
             if not 200 <= response.status < 300:
                 raise PrismError(
                     ErrorCode.UNFETCHABLE_MEDIA,
-                    f"{_safe_url(url)} responded {response.status}.",
+                    f"Could not fetch the media payload: the server responded {response.status}.",
                     status=response.status,
                 )
             declared = headers.get("content-length", "")
-            if (declared.isdigit() and int(declared) > max_bytes) or len(response.body) > max_bytes:
+            if declared.isdigit() and int(declared) > max_bytes:
                 raise PrismError(
                     ErrorCode.MEDIA_TOO_LARGE,
-                    f"{_safe_url(url)} answered with more than the {max_bytes}-byte cap.",
+                    f"The media response declares {int(declared)} bytes,"
+                    f" over the {max_bytes}-byte cap.",
+                )
+            if len(response.body) > max_bytes:
+                raise PrismError(
+                    ErrorCode.MEDIA_TOO_LARGE,
+                    f"The media response sent more than the {max_bytes}-byte cap.",
                 )
             self._raw_content = response.body
             self._base64 = None
@@ -493,15 +502,3 @@ def guess_mime_type(path: str) -> str | None:
     """
     guessed, _ = mimetypes.guess_type(path)
     return guessed
-
-
-def _safe_url(url: str) -> str:
-    """Remove userinfo, query contents and fragment from generated errors."""
-    try:
-        parsed = urlsplit(url)
-        authority = parsed.netloc.rsplit("@", 1)[-1]
-        return f"{parsed.scheme}://{authority}{parsed.path}" + (
-            "?[redacted]" if parsed.query else ""
-        )
-    except ValueError:
-        return "[unreadable url]"

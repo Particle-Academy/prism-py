@@ -70,7 +70,6 @@ def build_structured_body(request: StructuredRequest) -> dict[str, Any]:
                 "name": "response" if schema is None else schema.name,
                 # Mistral's own strict mode, so this IS enforced rather than
                 # requested -- unlike the Anthropic path, which can only ask.
-                # See G-08.
                 "strict": True,
             },
         },

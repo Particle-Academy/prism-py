@@ -152,7 +152,8 @@ def test_tool_result_is_keyed_by_the_result_id_not_the_call_id() -> None:
         ]
     )
 
-    assert map_messages([message]) == [
+    # A results-only request continues a stored response, whose calls it answers.
+    assert map_messages([message], continues_stored_response=True) == [
         {"type": "function_call_output", "call_id": "call_1", "output": "sunny"}
     ]
 
@@ -162,7 +163,7 @@ def test_a_string_tool_result_passes_through_untouched() -> None:
         [ToolResult("fc_1", "t", {}, "plain text", tool_call_result_id="call_1")]
     )
 
-    assert map_messages([message])[0]["output"] == "plain text"
+    assert map_messages([message], continues_stored_response=True)[0]["output"] == "plain text"
 
 
 def test_a_structured_tool_result_is_encoded_as_json() -> None:
@@ -170,13 +171,13 @@ def test_a_structured_tool_result_is_encoded_as_json() -> None:
         [ToolResult("fc_1", "t", {}, {"a": 1}, tool_call_result_id="call_1")]
     )
 
-    assert map_messages([message])[0]["output"] == '{"a":1}'
+    assert map_messages([message], continues_stored_response=True)[0]["output"] == '{"a":1}'
 
 
 def test_a_numeric_tool_result_is_stringified() -> None:
     message = ToolResultMessage([ToolResult("fc_1", "t", {}, 42, tool_call_result_id="call_1")])
 
-    assert map_messages([message])[0]["output"] == "42"
+    assert map_messages([message], continues_stored_response=True)[0]["output"] == "42"
 
 
 def test_an_unknown_message_type_is_refused_with_a_code() -> None:

@@ -3,19 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason
 from prism.errors import PrismError
-from prism.providers.mistral.maps import map_finish_reason
+from prism.providers.mistral.maps import map_finish_reason, map_messages
+from prism.providers.replay_guards import (
+    close_received_calls,
+    received_call_ids,
+    received_tool_name,
+    refuse_calls_sharing_an_id,
+    refuse_calls_that_could_not_follow,
+    refuse_unclear_reply,
+)
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
 from prism.text.step import Step
 from prism.value_objects import ProviderRateLimit, ToolCall
+from prism.value_objects.messages import AssistantMessage, Message
 from prism.value_objects.meta import Meta
-from prism.value_objects.usage import Usage
+from prism.value_objects.usage import Usage, usage_counts_missing
 
 __all__ = [
     "extract_text",
@@ -37,12 +47,16 @@ def parse_text_response(
     path a live call takes.
 
     :raises PrismError: ``provider_response_error`` when the payload is missing,
-        empty, or carries an error; ``tool_loop_not_supported`` when it stopped
-        on tool calls. A Length finish RETURNS the partial response rather than
+        empty, or carries an error; ``duplicate_tool_call_id`` when two of its
+        calls share an id; ``tool_loop_not_supported`` when it stopped on tool
+        calls. A Length finish RETURNS the partial response rather than
         raising -- see the note in the body.
     """
     data = validate_response(raw_body)
     finish_reason = map_finish_reason(data)
+
+    refuse_unclear_reply(data)
+    refuse_calls_sharing_an_id([call.get("id") for call in _received_calls(data)])
 
     if finish_reason is FinishReason.TOOL_CALLS:
         raise PrismError.tool_loop_not_supported()
@@ -72,7 +86,13 @@ def parse_text_response(
     builder = ResponseBuilder()
     builder.add_step(_build_step(data, request, finish_reason, rate_limits))
 
-    return builder.to_response()
+    response = builder.to_response()
+    refuse_calls_that_could_not_follow(
+        AssistantMessage(response.text, response.tool_calls, response.additional_content),
+        request.messages,
+        lambda messages: map_messages(messages, ()),
+    )
+    return response
 
 
 def validate_response(raw_body: Any) -> dict[str, Any]:
@@ -169,10 +189,13 @@ def _build_step(
     return Step(
         text=extract_text(message),
         finish_reason=finish_reason,
-        tool_calls=_map_tool_calls(message),
+        tool_calls=_map_tool_calls(_received_calls(data), request.messages, finish_reason),
         usage=Usage(
             prompt_tokens=_number(data_get(data, "usage.prompt_tokens")),
             completion_tokens=_number(data_get(data, "usage.completion_tokens")),
+        ),
+        usage_missing=usage_counts_missing(
+            data.get("usage"), ("prompt_tokens", "completion_tokens")
         ),
         # Parsed from the response HEADERS by the provider and handed in --
         # this function never sees an HTTP response, so it cannot read them
@@ -189,36 +212,42 @@ def _build_step(
     )
 
 
-def _map_tool_calls(message: Mapping[str, Any]) -> list[ToolCall]:
-    calls = message.get("tool_calls")
+def _received_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
+    calls = first_choice_message(data).get("tool_calls")
 
-    if not isinstance(calls, list):
-        return []
+    return [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
 
+
+def _map_tool_calls(
+    calls: Sequence[Mapping[str, Any]], history: Sequence[Message], finish_reason: FinishReason
+) -> list[ToolCall]:
     mapped = []
+    without = []
 
     for call in calls:
-        if not isinstance(call, dict):
-            continue
-
         function = call.get("function")
         function = function if isinstance(function, dict) else {}
-        arguments = function.get("arguments")
-
+        without.append("arguments" not in function)
         mapped.append(
             ToolCall(
                 id=_string(call.get("id")),
-                name=_string(function.get("name")),
+                name=received_tool_name(function.get("name")),
                 # A JSON STRING on the wire, like OpenAI's chat completions and
                 # unlike Anthropic's decoded dict. Kept as the string;
                 # `parsed_arguments()` is the one place it is decoded.
-                arguments="{}"
-                if "arguments" not in function
-                else ToolCall.storable_arguments(arguments),
+                arguments=ToolCall.storable_arguments(function.get("arguments")),
             )
         )
 
-    return mapped
+    mapped = close_received_calls(mapped, finish_reason)
+    ids = received_call_ids([call.id for call in mapped], history, "mistral")
+    # A complete call whose function holds no arguments at all has none.
+    return [
+        replace(call, id=call_id, arguments="{}")
+        if absent and call.arguments == ""
+        else replace(call, id=call_id)
+        for call, call_id, absent in zip(mapped, ids, without, strict=True)
+    ]
 
 
 def _string(value: Any) -> str:

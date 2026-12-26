@@ -125,8 +125,8 @@ def test_tool_call_decodes_mapping_arguments_unchanged() -> None:
     assert ToolCall("fc", "t", {"a": 1}).decoded_arguments() == {"a": 1}
 
 
-@pytest.mark.parametrize("arguments", ["", "0"])
-def test_falsy_argument_strings_decode_to_no_arguments(arguments: str) -> None:
+@pytest.mark.parametrize("arguments", [""])
+def test_an_empty_argument_string_decodes_to_no_arguments(arguments: str) -> None:
     assert ToolCall("fc", "t", arguments).decoded_arguments() == {}
 
 

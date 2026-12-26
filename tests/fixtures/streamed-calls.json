@@ -1,0 +1,1111 @@
+{
+  "description": "How the tool calls of a reply are put together. Each case holds the exact reply body, as text; run it on every format it names. `calls` lists the calls the reply gives, in order: `arguments` is the object they are read as, `id` null is an id Prism makes, different for every call. `unusable` means they cannot be read and the call is refused with malformed_tool_call_arguments when they are. `error` is the code of the one error the stream reports; it then gives no call.",
+  "rules": [
+    "A piece is joined to a call only when exactly one call can be meant. A piece with neither an index nor an id is called unmarked. Anything else fails the stream, which then gives no call.",
+    "A repeated name never clears arguments. A piece whose name differs from the name of its call fails the stream.",
+    "An index in use: a piece with an id other than the call's fails the stream, with a name or without, also when the call has no id yet. A piece without an id, or with the call's own id, continues the call.",
+    "No index: a new id with a name opens a call; a known id continues its call; an unknown id without a name fails the stream.",
+    "A piece that would open a call fails the stream if it differs from an open call in whether it has an index, or, when neither has an index, in whether it has an id, and the two have the same name or one of them has no name yet. Two different indexes are two calls.",
+    "The same index, or with no index the same id, twice in one chunk: the second piece continues the call if it has no name, else it fails the stream.",
+    "After a chunk that opened several calls, an unmarked piece fails the stream, whatever its name and however many come together, until a later chunk opens exactly one call.",
+    "Otherwise an unmarked piece alone in its chunk continues the call the last piece was for, if the last chunk that held pieces, empty ones included, was for one call. In any other place it opens a call if it has a name, else it fails the stream.",
+    "The last call of a reply that does not say it is complete, if its arguments are empty, has unusable arguments, whatever follows it."
+  ],
+  "cases": [
+    {
+      "name": "one call, its arguments in pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the id and the name repeated with every piece: arguments are joined, never cleared",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the name repeated without the id: arguments are joined, never cleared",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a new id without a name with every piece: the stream fails",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000c\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an index in use, another id with the same name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"p\\\":2}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an index in use, another name without an id",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"g\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls whose pieces alternate, by index",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"index\":1,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no index, two calls in one chunk",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no index, two calls one after the other, each continued without an id",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no index, a known id continues its own call",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no index, a known id with another name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"g\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index, an unknown id without a name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index and no id, another name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"g\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index and no id, the same name: the last call continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a null index is no index",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":null,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"index\":null,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a piece that fits no one call fails the stream, and the finished call before it is not given",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call0000c\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index and no id: the last call is the one the last piece was for",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "an id that arrives after the first piece: the stream fails",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "one chunk opens two whole calls with no index and no id, the same name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "one chunk opens two whole calls with no index and no id, different names",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "g",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls with ids opened in one chunk, then two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then two unmarked pieces that repeat the names",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls with one name opened in one chunk, then two unmarked pieces that repeat it",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then one unmarked piece with a name of its own",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\\\"c\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two chunks that each open two whole calls with no index and no id",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"c\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"d\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then two unmarked pieces, one with another name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls with ids opened in one chunk, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a call with an id and an unmarked one with the same name in one chunk: fails there, whatever follows",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then three unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}},{\"function\":{\"arguments\":\"\\\"b\\\"}\"}},{\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "one unmarked call opened, then one unmarked piece: it continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then one with an id, then one unmarked piece: the last call continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000c\",\"type\":\"function\",\"function\":{\"name\":\"h\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"c\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "g",
+            "arguments": {
+              "q": "b"
+            }
+          },
+          {
+            "id": "call0000c",
+            "name": "h",
+            "arguments": {
+              "q": "c"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then one unmarked piece with a name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"c\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an unmarked piece without a name beside a marked one, with a call open",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\\\"\"}},{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an unmarked piece beside a marked one, with the same name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an unmarked piece beside a marked one, with another name: a new call",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "g",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same index twice in one chunk, the second without a name: one call",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same index twice in one chunk, the second with a name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index, the same id twice in one chunk, the second without a name: one call",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "no index, the same id twice in one chunk, the second with a name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "no index, two chunks that each open two calls with ids: four calls",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000c\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"c\\\"}\"}},{\"id\":\"call0000d\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"d\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          },
+          {
+            "id": "call0000c",
+            "name": "f",
+            "arguments": {
+              "q": "c"
+            }
+          },
+          {
+            "id": "call0000d",
+            "name": "f",
+            "arguments": {
+              "q": "d"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two calls opened in separate chunks, then a chunk with an empty piece for each, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}},{\"index\":1,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\",\\\"r\\\":1}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls opened in separate chunks, then an empty piece for the last, then one unmarked piece: it continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\",\\\"r\\\":1}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b",
+              "r": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a chunk that opens a call and continues another, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}},{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\",\\\"r\\\":1}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a chunk that continues a call and opens another, then a chunk for that one, then one unmarked piece: it continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"}\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\",\\\"r\\\":1}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b",
+              "r": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two calls opened in one chunk, then a piece for one of them, then two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}},{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls opened in one chunk, then a piece for each in another order, then two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}},{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}},{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls opened in one chunk, then a piece for each in the same order, then two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}},{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two unmarked calls opened in one chunk, then two chunks of two unmarked pieces",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}},{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"a\\\"\"}},{\"function\":{\"arguments\":\"\\\"b\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}},{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "two calls opened in one chunk, then a piece for one of them, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}},{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a call with an id, then an index without an id, the same name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a call with an id, then an index without an id, another name: a new call",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "g",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a call with an index and an id, then a new id without an index, the same name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000b\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a call with an index and an id, then a new index without an id, the same name: two calls",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two calls with an index and no id, the same name: two calls",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          },
+          {
+            "id": null,
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unmarked call, then an index without a name, which gets its name later",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"f\",\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "an index without a name, then an id with a name",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"g\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a call with an id and an unmarked one with another name opened in one chunk, then one unmarked piece",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}},{\"function\":{\"name\":\"g\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "error": "stream_decode_error"
+      }
+    },
+    {
+      "name": "a chunk with an empty list of pieces changes nothing: the last call continues",
+      "formats": [
+        "chat_completions",
+        "mistral"
+      ],
+      "body": "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call0000a\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {
+              "q": "a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a text block, then max_tokens",
+      "formats": [
+        "anthropic"
+      ],
+      "body": "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "unusable": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a text block, in a complete reply",
+      "formats": [
+        "anthropic"
+      ],
+      "body": "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a call with input, then a text block, then max_tokens",
+      "formats": [
+        "anthropic"
+      ],
+      "body": "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call0000b\",\"name\":\"f\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"b\\\"}\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {}
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a text block, then max_tokens (not streamed)",
+      "formats": [
+        "anthropic_whole"
+      ],
+      "body": "{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}},{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "unusable": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a text block, in a complete reply (not streamed)",
+      "formats": [
+        "anthropic_whole"
+      ],
+      "body": "{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}},{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty call, then a call with input, then a text block, then max_tokens (not streamed)",
+      "formats": [
+        "anthropic_whole"
+      ],
+      "body": "{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call0000a\",\"name\":\"f\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"call0000b\",\"name\":\"f\",\"input\":{\"q\":\"b\"}},{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+      "expected": {
+        "calls": [
+          {
+            "id": "call0000a",
+            "name": "f",
+            "arguments": {}
+          },
+          {
+            "id": "call0000b",
+            "name": "f",
+            "arguments": {
+              "q": "b"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

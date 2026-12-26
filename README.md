@@ -87,6 +87,13 @@ native schema output by default: `text` is empty while the original JSON remains
 in the assistant message. Explicit structured tool mode raises
 `unsupported_provider_action` before HTTP; it does not run tools.
 
+When you continue a stored OpenAI response with `previous_response_id` and send
+only the tool results, set `tool_call_result_id` to `call.result_id`, or to
+`call.id` only when `call.result_id` is `None`, on each `ToolResult`. That is the
+call's `call_id`, streamed or not. Do not pass `call.id` alone: on a call that
+was not streamed it is the item id, so the wrong id is sent and no error is
+raised.
+
 Not every capability reaches every provider, because not every provider has one.
 `images`, `moderation`, `text_to_speech`, `files` and `batch` are OpenAI-only
 here, and `fim` is Mistral-only because Mistral is the only provider that
@@ -96,13 +103,13 @@ the provider.
 
 Two things this port has that the reference does not:
 
-- **Every failure carries a stable `code`** (`prism.ErrorCode`). The reference
-  identifies failures by an English sentence, which forces consumers to match on
-  prose. The prose here is explicitly not part of the contract; the code is.
-- **Every value object rebuilds.** `to_dict()` *and* `from_dict()`. The
-  reference can write its value objects and cannot read them back, a gap that
-  forced a downstream package to invent its own rehydration and ship a defect
-  with it.
+- **Every `PrismError` carries a stable `code`** (`prism.ErrorCode`). In the
+  reference only some exceptions have one; the others are told apart by their
+  class and message. The prose here is explicitly not part of the contract; the
+  code is.
+- **Stored messages rebuild.** Messages, and the tool calls, tool results and
+  media in them, have `to_dict()` *and* `from_dict()`. The reference can write
+  its messages and cannot read them back.
 
 ## Install
 
@@ -111,17 +118,13 @@ pip install prism-ai-core
 ```
 
 The distribution is `prism-ai-core`; the package it installs is imported as
-`prism`. To track `main` instead:
-
-```
-pip install "git+https://github.com/Particle-Academy/prism-py"
-```
+`prism`. Install a published version; `main` is a development branch.
 
 **Do not `pip install prism-ai`. That name on PyPI is somebody else's package**
 — author `gwhite`, shipping a `prism_ai` module, unrelated to this project. It
-is not a squat to route around later: it publishes **the same version number**
-this port carries, so a pin of `prism-ai==0.1.0` resolves to the stranger's
-distribution with nothing to tell you apart.
+is not a squat to route around later: it has published a version `0.1.0`, so a
+pin of `prism-ai==0.1.0` resolves to the stranger's distribution with nothing to
+tell you apart.
 
 It is not inert either. It declares `httpx`, `requests` and `tqdm`, where this
 port declares none, and installing it has been reported ROLLING HTTPX BACK
@@ -130,8 +133,8 @@ that conflict as a warning *after* the words "Successfully installed", so a CI
 or otherwise non-interactive install reports success and the damage surfaces
 somewhere else entirely.
 
-Pin the git URL, and leave a comment where you pin it — this is the kind of line
-a later tidy-up "corrects" into a version specifier.
+Pin `prism-ai-core` to a version, and leave a comment where you pin it — this is
+the kind of line a later tidy-up "corrects" to `prism-ai`.
 
 Configuration comes from explicit constructor arguments, falling back to
 `OPENAI_API_KEY`, `OPENAI_URL`, `OPENAI_ORGANIZATION`, `OPENAI_PROJECT` and
@@ -210,11 +213,50 @@ credential:
 - a bad url (`not a valid provider url`);
 - an `api_format` other than `chat_completions` or `responses` (`not a valid api format`);
 - an `allow_private_per_call_url` that is not `True`, `False` or `None`;
+- a `call_ids_restart_per_reply` that is not `True` or `False`, or that is `True`
+  with the `responses` format;
 - a credential that is not a string, or contains whitespace or a control character;
 - an unknown field.
 
 The name you pass to `using()` is the provider key on the request; nothing
 relabels it `openai`.
+
+#### Servers that number each reply's tool calls afresh
+
+Some servers start their tool call ids again in each reply, so a call can arrive
+with an id that an earlier step already used. A known case is SGLang v0.5.2 with
+the Kimi parser, in streams
+([source](https://github.com/sgl-project/sglang/blob/v0.5.2/python/sglang/srt/entrypoints/openai/serving_chat.py));
+v0.5.3 counts on from the history.
+
+In the `responses` format such a reply is refused with `duplicate_tool_call_id`.
+In the `chat_completions` format Prism accepts it by default, once every earlier
+call with that id has its result, and keeps its ids as received. When you send
+the conversation back, each result goes with the call of its own step. That is
+enough unless your code looks calls up by
+id across the whole conversation: two calls then have one id. In that case, set
+`call_ids_restart_per_reply` in the provider's entry:
+
+```python
+configure_providers({
+    "my-sglang": {
+        "driver": "openai-compatible",
+        "url": "http://10.0.0.6:30000/v1",
+        "call_ids_restart_per_reply": True,  # the default is False
+    },
+})
+```
+
+- Every tool call received then gets a new id from Prism (`call_` and 32 hex
+  digits). Use that id for its result.
+- Two calls with the same id in one reply are refused with
+  `duplicate_tool_call_id`, with the setting on or off.
+- It does not change ids you have already stored.
+- It works only with the `chat_completions` format.
+- It is never a per-call setting. Set it in the entry, or pass it to `OpenAI()`
+  in a `register_provider()` factory. If you use the built-in `openai` provider
+  with your own url, give that url such an entry.
+- It stays on when a call names another `url`.
 
 Credentials are scoped to their configured endpoint. Environment credentials
 (`*_API_KEY`, and OpenAI's `OPENAI_ORGANIZATION` / `OPENAI_PROJECT`) are used
@@ -337,7 +379,9 @@ HTTPS retains the original hostname for SNI and certificate verification.
 Guarded media validates and pins the same numeric addresses per redirect hop;
 this native pinned path bypasses environment proxies. A custom transport must
 honor `resolved_addresses`, `follow_redirects` and `max_body_bytes` to retain
-those protections.
+those protections. A custom transport that ignores `max_body_bytes` still has an
+oversized answer refused with `media_too_large`, but only after it has read the
+whole body into memory.
 
 Mistral FIM now preserves response rate-limit headers through actual provider
 dispatch. Existing offset serialization differences remain recorded separately.
@@ -362,7 +406,7 @@ Install it **last**: a path install can be pruned by a later install step. The
 loader finds its fixtures by walking up from its own installed location, so
 nothing here ever resolves a path into a sibling checkout.
 
-Run every suite:
+Run every suite this runner covers:
 
 ```
 python conformance/runner.py

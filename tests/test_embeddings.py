@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -144,3 +145,15 @@ def test_an_unreadable_input_file_names_the_path() -> None:
     # unescaped pattern would pass against a message naming a different file.
     with pytest.raises(PrismError, match=re.escape("does/not/exist.txt")):
         Prism.embeddings().using("openai", "text-embedding-3-small").from_file("does/not/exist.txt")
+
+
+def test_so_does_one_that_is_not_text_and_the_error_does_not_hold_its_bytes(
+    tmp_path: Path,
+) -> None:
+    file = tmp_path / "input.txt"
+    file.write_bytes(b"private-words\xff")
+    with pytest.raises(PrismError) as raised:
+        Prism.embeddings().from_file(str(file))
+    assert raised.value.code == "unreadable_input_file"
+    assert str(file) in str(raised.value)
+    assert (raised.value.__cause__, raised.value.__context__) == (None, None)

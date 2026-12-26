@@ -47,7 +47,7 @@ def _parse_object(candidate: str) -> dict[str, Any] | None:
 
     try:
         parsed = json.loads(stripped)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
     return parsed if isinstance(parsed, dict) else None

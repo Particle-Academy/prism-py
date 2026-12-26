@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from prism._php import data_get, where_not_null
@@ -12,14 +13,26 @@ from prism.providers.openai.maps import (
     map_finish_reason,
     map_provider_tool_calls,
     map_tool_calls,
+    refusal_of,
+    refuse_function_calls_sharing_an_id,
+    refuse_unclear_item,
+    reply_is_finished,
 )
 from prism.providers.openai.replay import response_replay_items
+from prism.providers.openai.request_body import build_input
+from prism.providers.replay_guards import (
+    refuse_another_spelling,
+    refuse_calls_that_could_not_follow,
+    refuse_calls_with_a_used_id,
+)
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
 from prism.text.step import Step
 from prism.value_objects import Meta, ProviderRateLimit, Usage
 from prism.value_objects.generated_image import GeneratedImage
+from prism.value_objects.messages import AssistantMessage
+from prism.value_objects.usage import usage_counts_missing
 
 __all__ = ["parse_text_response"]
 
@@ -35,16 +48,15 @@ def parse_text_response(
 
     :raises PrismError: ``provider_response_error`` when the body is empty or
         carries an ``error``; ``max_tokens_exceeded`` when the model stopped at
-        the token limit; ``tool_loop_not_supported`` when the model finished on
+        the token limit; ``duplicate_tool_call_id`` when two of its calls share
+        an id, or one uses an earlier one; ``tool_loop_not_supported`` when it finished on
         tool calls, which is a capability this slice does not implement — better
         a clearly-coded refusal than a half-executed loop.
     """
     validate_response_body(raw_body)
+    refuse_another_spelling(raw_body, ("status", "output"))
 
     finish_reason = map_finish_reason(raw_body)
-
-    if finish_reason is FinishReason.TOOL_CALLS:
-        raise PrismError.tool_loop_not_supported()
 
     if finish_reason is FinishReason.LENGTH:
         raise PrismError.max_tokens_exceeded(
@@ -52,10 +64,32 @@ def parse_text_response(
             data_get(raw_body, "output.{last}.type", "n/a"),
         )
 
-    builder = ResponseBuilder()
-    builder.add_step(_build_step(raw_body, request, finish_reason, rate_limits, structured))
+    output = data_get(raw_body, "output", []) or []
+    for item in output:
+        refuse_unclear_item(item)
+    calls = _function_calls(output)
+    if calls and not reply_is_finished(raw_body, calls):
+        # The reply stopped before it was complete, so none of its calls is handed over.
+        # Neither reason would tell the application so.
+        calls = []
+        if finish_reason in (FinishReason.STOP, FinishReason.UNKNOWN):
+            finish_reason = FinishReason.ERROR
+    refuse_function_calls_sharing_an_id(calls)
 
-    return builder.to_response()
+    if finish_reason is FinishReason.TOOL_CALLS:
+        raise PrismError.tool_loop_not_supported()
+
+    builder = ResponseBuilder()
+    builder.add_step(_build_step(raw_body, request, finish_reason, calls, rate_limits, structured))
+
+    response = builder.to_response()
+    refuse_calls_with_a_used_id(response.tool_calls, request.messages)
+    refuse_calls_that_could_not_follow(
+        AssistantMessage(response.text, response.tool_calls, response.additional_content),
+        request.messages,
+        partial(build_input, request),
+    )
+    return response
 
 
 def validate_response_body(raw_body: Mapping[str, Any]) -> None:
@@ -68,10 +102,15 @@ def validate_response_body(raw_body: Mapping[str, Any]) -> None:
         )
 
 
+def _function_calls(output: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [item for item in output if data_get(item, "type") == "function_call"]
+
+
 def _build_step(
     data: Mapping[str, Any],
     request: Request,
     finish_reason: FinishReason,
+    calls: Sequence[Mapping[str, Any]],
     rate_limits: Sequence[ProviderRateLimit] = (),
     structured: bool = False,
 ) -> Step:
@@ -82,15 +121,17 @@ def _build_step(
     # which is a response the provider is entitled to send.
     text = data_get(data, "output.{last}.content.0.text")
 
+    # At the token limit the last call may be cut off, also in a reply called completed.
+    at_the_limit = data_get(data, "incomplete_details.reason") == "max_output_tokens"
+
     return Step(
         text="" if text is None else text,
         finish_reason=finish_reason,
-        tool_calls=map_tool_calls(
-            [item for item in output if data_get(item, "type") == "function_call"]
-        ),
+        tool_calls=map_tool_calls(calls, FinishReason.LENGTH if at_the_limit else finish_reason),
         tool_results=[],
         provider_tool_calls=map_provider_tool_calls(output),
         usage=_build_usage(data),
+        usage_missing=usage_counts_missing(data.get("usage"), ("input_tokens", "output_tokens")),
         meta=Meta(
             id=data_get(data, "id", ""),
             model=data_get(data, "model", ""),
@@ -128,9 +169,15 @@ def _build_additional_content(
     slice, and a null entry is dropped by the not-null filter anyway.
     """
     if structured:
-        return where_not_null({"output_items": response_replay_items(output) or None})
+        return where_not_null(
+            {
+                "refusal": refusal_of(output),
+                "output_items": response_replay_items(output) or None,
+            }
+        )
     return where_not_null(
         {
+            "refusal": refusal_of(output),
             "searchQueries": _web_search_actions(output, "search", "query") or None,
             "openPageUrls": _web_search_actions(output, "open_page", "url") or None,
             "findInPagePatterns": _web_search_actions(output, "find_in_page", "pattern") or None,

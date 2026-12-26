@@ -22,7 +22,9 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The probe and runner tests are part of the suite, not a separate
       # category, so the corpus has to be here for `pytest` to mean anything.
@@ -30,8 +32,8 @@ jobs:
       # The alternative — letting those tests skip themselves when the loader is
       # absent — is the failure this whole project is about: a mechanism that is
       # correct and silently not running, reporting green.
-      - name: Test parity pin guards
-        run: node --test .github/scripts/parity-pin.test.mjs .github/scripts/parity-provenance.test.mjs
+      - name: Test the scripts and the form of the workflows
+        run: node --test .github/scripts/parity-pin.test.mjs .github/scripts/parity-provenance.test.mjs .github/scripts/release-guard.test.mjs .github/scripts/workflows.test.mjs
 
       - name: Read pinned parity revision
         id: parity
@@ -42,14 +44,14 @@ jobs:
         run: node .github/scripts/parity-pin.mjs
 
       - name: Checkout prism-parity
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-parity
           ref: ${{ steps.parity.outputs.sha }}
           path: .parity
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
 
@@ -67,35 +69,51 @@ jobs:
       # the same argument. So CI supplies the siblings instead.
       #
       # No build step, unlike the TypeScript port: these are imported from src/.
+      # Each at the commit of a release, so that a push to one of them does not
+      # change what this suite says about a commit here.
       - name: Checkout the sibling ports
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-harness-py
+          ref: c510d603110b652e45e4aba2453e5ab411051803 # v0.5.4
           path: .ports/prism-harness-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-perplexity-py
+          ref: f5448d20a12159b178b49bcc08bcf57860e162bd # v0.2.1
           path: .ports/prism-perplexity-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-opentelemetry-py
+          ref: 8e4761bcbfbd1de79c37028ce574533340d16b89 # v0.4.0
           path: .ports/prism-opentelemetry-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-memory-py
+          ref: 45e89f399c4d95533aee7f057ef16161adb637a5 # v0.1.0
           path: .ports/prism-memory-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-mcp-py
+          ref: b0b282afd9c8d2c3b93027677fc62726ced20217 # v0.3.1
           path: .ports/prism-mcp-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-browser-py
+          ref: 9af7c808aaa8d842854dbef009b803b2f323eecb # v0.2.0
           path: .ports/prism-browser-py
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-human-plus-py
+          ref: 466138d485b2ff854b6d2ad10d7038325e1b5937 # v0.3.1
           path: .ports/prism-human-plus-py
+          persist-credentials: false
 
       - name: Install
         run: python -m pip install --quiet -e ".[dev]"
@@ -120,7 +138,7 @@ jobs:
     steps:
       # This job only reads files, so it keeps no token in .git/config for
       # the fetched checker to find.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -129,7 +147,7 @@ jobs:
       # to drift. The release guard requires this workflow to have succeeded for
       # the tagged commit, so a failure here also stops a publish.
       - name: Fetch the third-party allowlist
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/.github
           ref: 3ea248be6bbb57b4ccf258fb17d1a64608fce732
@@ -205,7 +223,7 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -216,7 +234,7 @@ jobs:
       # that has already drifted without telling anyone -- prism-parity found 38
       # of 111 hand-maintained copies stale. So it is diffed, not trusted.
       - name: Fetch the canonical checker
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/.github
           ref: 3ea248be6bbb57b4ccf258fb17d1a64608fce732
