@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -24,6 +25,7 @@ from prism.batch.request import (
 )
 from prism.embeddings.request import EmbeddingsRequest
 from prism.embeddings.response import EmbeddingsResponse
+from prism.enums import FinishReason
 from prism.errors import PrismError
 from prism.files.file_data import DeleteFileResult, FileData, FileListResult
 from prism.files.request import (
@@ -53,11 +55,15 @@ from prism.providers.base import Provider
 from prism.providers.config import (
     UNSET,
     Unset,
+    assert_call_ids_restart_format,
+    call_ids_restart_setting,
     configured_string,
     configured_url,
     inherits_environment_credentials,
+    key_header,
     scoped_nullable_string,
     scoped_string,
+    secret_header,
 )
 from prism.providers.openai.audio import (
     build_speech_body,
@@ -90,19 +96,33 @@ from prism.providers.openai.files import (
     parse_file_list_response,
 )
 from prism.providers.openai.images import build_images_body, parse_images_response
+from prism.providers.openai.maps import (
+    function_calls_of,
+    refuse_function_calls_sharing_an_id,
+    reply_is_finished,
+)
 from prism.providers.openai.moderation import build_moderation_body, parse_moderation_response
 from prism.providers.openai.rate_limits import parse_rate_limits
-from prism.providers.openai.request_body import build_request_body
+from prism.providers.openai.request_body import build_input, build_request_body
 from prism.providers.openai.response import parse_text_response
-from prism.providers.openai.stream_events import map_stream_event
+from prism.providers.openai.stream_events import EVENT_TYPES, map_stream_event
+from prism.providers.openai.streamed_calls import StreamedCalls
 from prism.providers.openai.structured_body import build_structured_body
-from prism.streaming.events import ErrorEvent, StreamEvent
+from prism.providers.replay_guards import (
+    names_the_way_out,
+    refuse_calls_that_could_not_follow,
+    refuse_calls_with_a_used_id,
+    refuse_unclear_type,
+)
+from prism.streaming.events import ErrorEvent, StreamEndEvent, StreamEvent, ToolCallEvent
 from prism.streaming.failure_usage import StreamFailureUsageTracker, failure_aware_sse
+from prism.streaming.shape import StreamShapeError
 from prism.structured.from_text import structured_from_text_response
 from prism.structured.request import StructuredRequest
 from prism.structured.response import StructuredResponse
 from prism.text.request import Request
 from prism.text.response import Response
+from prism.value_objects.messages import AssistantMessage
 
 __all__ = ["OpenAI"]
 
@@ -139,6 +159,7 @@ class OpenAI(Provider):
         transport: Transport | None = None,
         stream_transport: StreamTransport | None = None,
         timeout: float | None = None,
+        call_ids_restart_per_reply: bool | Unset = UNSET,
     ) -> None:
         resolved_url = configured_url(url, "OPENAI_URL", DEFAULT_URL)
         # Environment credentials belong to the environment's endpoint only.
@@ -152,6 +173,8 @@ class OpenAI(Provider):
         self.api_format = configured_string(
             api_format, "OPENAI_API_FORMAT", "responses", "responses"
         )
+        self.call_ids_restart_per_reply = call_ids_restart_setting(call_ids_restart_per_reply)
+        assert_call_ids_restart_format(self.call_ids_restart_per_reply, self.api_format)
         self.timeout = timeout
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
@@ -168,6 +191,7 @@ class OpenAI(Provider):
         transport: Transport | None = None,
         stream_transport: StreamTransport | None = None,
         timeout: float | None = None,
+        call_ids_restart_per_reply: bool = False,
     ) -> OpenAI:
         """A provider configured by these values ALONE, never by the environment.
 
@@ -183,12 +207,14 @@ class OpenAI(Provider):
         key never reaches a host nobody configured. A transport passed in is
         asked never to follow one, because it may not keep that rule.
         """
+        assert_call_ids_restart_format(call_ids_restart_per_reply, api_format)
         provider = cls.__new__(cls)
         provider.url = url.rstrip("/")
         provider.api_key = api_key or ""
         provider.organization = organization or None
         provider.project = project or None
         provider.api_format = api_format
+        provider.call_ids_restart_per_reply = call_ids_restart_per_reply
         provider.timeout = timeout
         provider._transport = UrllibTransport() if transport is None else _NoRedirects(transport)
         provider._stream_transport = (
@@ -198,13 +224,20 @@ class OpenAI(Provider):
         )
         return provider
 
+    @names_the_way_out
     def text(self, request: Request) -> Response:
         if self.api_format == CHAT_COMPLETIONS:
             decoded, headers = self._chat_send(build_chat_request_body(request), request)
-            return parse_chat_response(request, decoded, parse_rate_limits(headers))
+            return parse_chat_response(
+                request,
+                decoded,
+                parse_rate_limits(headers),
+                call_ids_restart=self.call_ids_restart_per_reply,
+            )
 
         return self._send(build_request_body(request), request, "text")
 
+    @names_the_way_out
     def stream(self, request: Request) -> Iterator[StreamEvent]:
         """The same generation, delivered as it arrives.
 
@@ -248,36 +281,60 @@ class OpenAI(Provider):
             )
 
         if chat:
-            return self._chat_events(response.chunks, request.model)
+            return self._chat_events(response.chunks, request)
 
-        return self._events(response.chunks)
+        return self._events(response.chunks, request)
 
-    def _chat_events(self, chunks: Iterator[str], model: str) -> Iterator[StreamEvent]:
+    def _chat_events(self, chunks: Iterator[str], request: Request) -> Iterator[StreamEvent]:
         """One mapper per stream; it holds half-assembled text and tool calls."""
-        mapper = ChatCompletionsStreamMapper(model)
+        mapper = ChatCompletionsStreamMapper(
+            request.model, request.messages, self.call_ids_restart_per_reply
+        )
 
-        with closing(failure_aware_sse(chunks, mapper.failure_usage)) as payloads:
+        with closing(failure_aware_sse(chunks, mapper.failure_usage, mapper.done)) as payloads:
             for payload in payloads:
                 if isinstance(payload, ErrorEvent):
-                    # The transport failed mid-stream: there is no end to report.
+                    # The transport failed: the failure is raised next.
                     yield payload
-                    return
-                # The stream closes with a literal `[DONE]`, which is not JSON.
-                if payload == "[DONE]":
-                    break
+                    continue
                 parsed = _stream_loads(payload)
                 if parsed is None:
                     yield mapper.decode_failure()
                     return
-                yield from mapper.map(parsed)
+                try:
+                    events = mapper.map(parsed)
+                except StreamShapeError as error:
+                    yield mapper.decode_failure(str(error))
+                    return
+                yield from events
+                # A chunk that reports an error ends the stream, with no call and no end.
+                if any(isinstance(event, ErrorEvent) for event in events):
+                    return
 
         yield from mapper.finish()
 
-    def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
+    def _events(self, chunks: Iterator[str], request: Request) -> Iterator[StreamEvent]:
+        """The stream ends at its terminal event.
+
+        At ``response.completed`` the function calls, also one that only this event
+        lists, and the end are released, and nothing after it is read. A response
+        that fails, reports an error, stops without completing, or contradicts
+        itself about a call reports one error, no call and no end; an
+        incomplete response, or one with a call that is not complete, reports its
+        end and no call.
+
+        :raises PrismError: ``duplicate_tool_call_id`` at ``response.completed``,
+            before any call is released, when two of the calls share an id, or one
+            uses an earlier one
+        """
         failure = StreamFailureUsageTracker("openai")
+        streamed = StreamedCalls()
+        # The words the model declined with, by the part of the output they are.
+        refusal: dict[str, str] = {}
         with closing(failure_aware_sse(chunks, failure.snapshot)) as payloads:
             for payload in payloads:
                 if isinstance(payload, ErrorEvent):
+                    # The transport failed: the failure is raised next.
                     yield payload
                     continue
                 parsed = _stream_loads(payload)
@@ -288,12 +345,87 @@ class OpenAI(Provider):
                         recoverable=False,
                         failure_usage=failure.snapshot(),
                     )
-                    break
+                    return
                 failure.record(parsed)
+                refuse_unclear_type(parsed, EVENT_TYPES)
+                streamed.record(parsed)
+                kind = parsed.get("type")
+                part = f"{parsed.get('item_id')}:{parsed.get('content_index')}"
+                words = parsed.get("delta")
+                if kind == "response.refusal.delta" and isinstance(words, str):
+                    refusal[part] = refusal.get(part, "") + words
+                words = parsed.get("refusal")
+                if kind == "response.refusal.done" and isinstance(words, str):
+                    refusal[part] = words
                 event = map_stream_event(parsed, failure.snapshot())
 
+                if isinstance(event, ToolCallEvent):
+                    streamed.given.append(parsed)
+                    continue
+                if isinstance(event, ErrorEvent):
+                    yield event
+                    return
+                if isinstance(event, StreamEndEvent):
+                    if kind == "response.completed":
+                        if refusal:
+                            event = replace(
+                                event,
+                                finish_reason=FinishReason.REFUSAL,
+                                additional_content={"refusal": "".join(refusal.values())},
+                            )
+                        response = parsed.get("response") or {}
+                        output = data_get(response, "output")
+                        items = [each["item"] for each in streamed.given]
+                        given: list[dict[str, Any]] = []
+                        stopped = event.finish_reason in (
+                            FinishReason.REFUSAL,
+                            FinishReason.LENGTH,
+                        )
+                        told = streamed.told_of_any() or function_calls_of(output)
+                        if told and not reply_is_finished(response, items):
+                            if event.finish_reason in (FinishReason.STOP, FinishReason.UNKNOWN):
+                                event = replace(event, finish_reason=FinishReason.ERROR)
+                        else:
+                            try:
+                                given = streamed.complete(output, stopped=stopped)
+                            except StreamShapeError as error:
+                                yield ErrorEvent(
+                                    code="stream_decode_error",
+                                    message=str(error),
+                                    recoverable=False,
+                                    failure_usage=failure.snapshot(),
+                                )
+                                return
+                        refuse_function_calls_sharing_an_id([each["item"] for each in given])
+                        mapped = map(map_stream_event, given)
+                        held = [each for each in mapped if isinstance(each, ToolCallEvent)]
+                        calls = [each.tool_call for each in held if each.tool_call is not None]
+                        refuse_calls_with_a_used_id(calls, request.messages)
+                        refuse_calls_that_could_not_follow(
+                            AssistantMessage("", calls),
+                            request.messages,
+                            partial(build_input, request),
+                        )
+                        # A reply that stopped may have done so in its last call: the
+                        # last in the output, or without a place the last to arrive.
+                        if stopped and held:
+                            places = [each["output_index"] for each in given]
+                            last = max(
+                                range(len(held)),
+                                key=lambda at: (places[at] is None, places[at] or 0, at),
+                            )
+                            held[last] = replace(held[last], tool_call=calls[last].cut_off())
+                        yield from held
+                    yield event
+                    return
                 if event is not None:
                     yield event
+        yield ErrorEvent(
+            code="incomplete_stream",
+            message="The stream ended before the response completed.",
+            recoverable=False,
+            failure_usage=failure.snapshot(),
+        )
 
     def embeddings(self, request: EmbeddingsRequest) -> EmbeddingsResponse:
         """Vectors for one or more inputs.
@@ -699,6 +831,7 @@ class OpenAI(Provider):
             request, decoded, parse_rate_limits(response.headers), structured=action == "structured"
         )
 
+    @names_the_way_out
     def structured(self, request: StructuredRequest) -> StructuredResponse:
         """Structured output through the Responses API's schema format.
 
@@ -714,7 +847,11 @@ class OpenAI(Provider):
             decoded, headers = self._chat_send(build_chat_structured_body(instructed), instructed)
             return structured_from_text_response(
                 parse_chat_response(
-                    instructed, decoded, parse_rate_limits(headers), structured=True
+                    instructed,
+                    decoded,
+                    parse_rate_limits(headers),
+                    structured=True,
+                    call_ids_restart=self.call_ids_restart_per_reply,
                 ),
                 assistant_additional_content=False,
             )
@@ -774,12 +911,12 @@ class OpenAI(Provider):
         }
 
         # Omitted entirely when not configured, rather than sent empty.
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        if self.organization:
-            headers["OpenAI-Organization"] = self.organization
-        if self.project:
-            headers["OpenAI-Project"] = self.project
+        if key := key_header("OpenAI", self.api_key):
+            headers["Authorization"] = f"Bearer {key}"
+        if organization := secret_header("OpenAI", "organization", self.organization):
+            headers["OpenAI-Organization"] = organization
+        if project := secret_header("OpenAI", "project", self.project):
+            headers["OpenAI-Project"] = project
 
         return headers
 
@@ -788,7 +925,7 @@ class OpenAI(Provider):
 
         try:
             decoded = json.loads(text) if text else None
-        except ValueError:
+        except (ValueError, RecursionError):
             decoded = None
 
         if not isinstance(decoded, dict):
@@ -826,10 +963,12 @@ def _loads(text: str) -> dict[str, Any]:
 
 
 def _stream_loads(text: str) -> dict[str, Any] | None:
-    """Distinguish malformed JSON from an unknown, valid payload."""
+    """What a stream sent, None when it is no object. Nothing at all is an empty one."""
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
-    return parsed if isinstance(parsed, dict) else {}
+    if parsed in (None, "", []):
+        return {}
+    return parsed if isinstance(parsed, dict) else None

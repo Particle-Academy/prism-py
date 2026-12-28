@@ -12,12 +12,22 @@ else is sent: the caller decides whether any of them runs.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from prism._php import data_get
 from prism.enums import FinishReason
 from prism.errors import PrismError
-from prism.providers.openai.chat_completions import chat_usage, map_chat_finish_reason
+from prism.providers.openai.chat_completions import (
+    chat_usage,
+    map_chat_finish_reason,
+    map_chat_messages,
+)
+from prism.providers.replay_guards import (
+    received_call_ids,
+    refuse_calls_that_could_not_follow,
+)
+from prism.providers.streamed_calls import StreamedCalls, choice_and_delta
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -29,15 +39,22 @@ from prism.streaming.events import (
     ToolCallEvent,
 )
 from prism.streaming.failure_usage import StreamFailureUsageTracker
-from prism.value_objects import ToolCall, Usage
+from prism.value_objects import Usage
+from prism.value_objects.messages import AssistantMessage, Message
 from prism.value_objects.stream_failure_usage import StreamFailureUsage
+from prism.value_objects.usage import usage_counts_missing
 
 __all__ = ["ChatCompletionsStreamMapper"]
 
 
 class ChatCompletionsStreamMapper:
-    def __init__(self, model: str) -> None:
+    def __init__(
+        self, model: str, history: Sequence[Message] = (), call_ids_restart: bool = False
+    ) -> None:
         self._model = model
+        #: The request's messages: a minted call id is distinct from them.
+        self._history = list(history)
+        self._call_ids_restart = call_ids_restart
         self._message_id = ""
         self._started = False
         self._text_started = False
@@ -45,8 +62,12 @@ class ChatCompletionsStreamMapper:
         self._text = ""
         self._refusal = ""
         self._finish_reason: FinishReason | None = None
+        self._done = False
+        #: Whether a choice came, and whether one of them was the one to read.
+        self._choices = self._read = False
         self._usage: Usage | None = None
-        self._tool_calls: dict[int, dict[str, str]] = {}
+        self._usage_missing = True
+        self._tool_calls = StreamedCalls(last_copy=True)
         self._failure = StreamFailureUsageTracker("openai")
 
     def map(self, payload: dict[str, Any]) -> list[StreamEvent]:
@@ -81,20 +102,24 @@ class ChatCompletionsStreamMapper:
             # Usage may arrive on its own chunk AFTER the finish chunk, with an
             # empty choices list, so it is held and read at the end.
             self._usage = chat_usage(usage)
+            self._usage_missing = usage_counts_missing(
+                usage, ("prompt_tokens", "completion_tokens")
+            )
 
-        choices = payload.get("choices")
-        choice = choices[0] if isinstance(choices, list) and choices else None
-        if not isinstance(choice, dict):
+        read = choice_and_delta(payload)
+        self._choices = self._choices or bool(payload.get("choices"))
+        self._read = self._read or read is not None
+        if read is None:
             return events
 
-        delta = choice.get("delta")
-        delta = delta if isinstance(delta, dict) else {}
-        finish = choice.get("finish_reason")
+        choice, delta = read
+        # Some servers send an empty reason on every chunk: it is not a finish.
+        finish = _string(choice.get("finish_reason"))
 
         refusal = delta.get("refusal")
         if isinstance(refusal, str):
             self._refusal += refusal
-        if self._refusal and finish is not None:
+        if self._refusal and finish:
             self._raise_refusal()
 
         self._accumulate_tool_calls(delta)
@@ -107,7 +132,7 @@ class ChatCompletionsStreamMapper:
             self._text += content
             events.append(TextDeltaEvent(delta=content, message_id=self._message_id))
 
-        if finish is not None:
+        if finish:
             self._finish_reason = map_chat_finish_reason(finish)
             if self._text_started and not self._text_completed:
                 self._text_completed = True
@@ -115,14 +140,41 @@ class ChatCompletionsStreamMapper:
 
         return events
 
+    def _accumulate_tool_calls(self, delta: dict[str, Any]) -> None:
+        """Take in the pieces of tool calls of one chunk. A subclass can leave some out."""
+        self._tool_calls.add(delta)
+
+    def done(self) -> None:
+        """The stream ended with ``[DONE]``."""
+        self._done = True
+
     def finish(self) -> list[StreamEvent]:
         """The closing events, once the stream has ended (``[DONE]`` or end of body).
 
-        A stream that ended WITHOUT a finish chunk reports ``UNKNOWN`` rather
-        than ``STOP``: a cut-off stream is not a completed answer.
+        A stream that ended with neither ``[DONE]`` nor a finish reason was cut
+        off: it reports ``incomplete_stream`` and ends with ``ERROR``, and gives no
+        call. So does one that held other choices than the first and never that one.
+        The text given before stays given. With ``[DONE]`` alone the reply is
+        whole and its reason is ``UNKNOWN``: its calls are given, and a last call
+        whose arguments could be incomplete holds none that can be read.
+
+        :raises PrismError: ``duplicate_tool_call_id`` when two of the calls
+            share an id, so no call is released
         """
         if self._refusal:
             self._raise_refusal()
+
+        unread = self._choices and not self._read
+        if self._finish_reason is None and (not self._done or unread):
+            return [
+                ErrorEvent(
+                    code="incomplete_stream",
+                    message="The stream ended before the response finished.",
+                    recoverable=False,
+                    failure_usage=self.failure_usage(),
+                ),
+                StreamEndEvent(finish_reason=FinishReason.ERROR, usage=None, usage_missing=True),
+            ]
 
         events: list[StreamEvent] = []
 
@@ -130,26 +182,23 @@ class ChatCompletionsStreamMapper:
             self._text_completed = True
             events.append(TextCompleteEvent(text=self._text, message_id=self._message_id))
 
-        for index in sorted(self._tool_calls):
-            call = self._tool_calls[index]
-            events.append(
-                ToolCallEvent(
-                    tool_call=ToolCall(
-                        id=call["id"] or f"call_{uuid.uuid4().hex}",
-                        name=call["name"],
-                        # Kept as the text the model sent. Reading it through
-                        # decoded_arguments() is where a cut-off or non-object
-                        # value is refused, never read as "no arguments".
-                        arguments=call["args"],
-                    ),
-                    message_id=self._message_id,
-                )
-            )
+        finish_reason = self._finish_reason or FinishReason.UNKNOWN
+        # Kept as the text the model sent. Reading it through decoded_arguments()
+        # is where a cut-off or non-object value is refused.
+        calls = self._tool_calls.received(
+            finish_reason,
+            lambda ids: received_call_ids(ids, self._history, restart=self._call_ids_restart),
+        )
+        refuse_calls_that_could_not_follow(
+            AssistantMessage("", calls), self._history, map_chat_messages
+        )
+        events.extend(ToolCallEvent(tool_call=call, message_id=self._message_id) for call in calls)
 
         events.append(
             StreamEndEvent(
-                finish_reason=self._finish_reason or FinishReason.UNKNOWN,
+                finish_reason=finish_reason,
                 usage=self._usage,
+                usage_missing=self._usage_missing,
             )
         )
         return events
@@ -157,10 +206,10 @@ class ChatCompletionsStreamMapper:
     def failure_usage(self) -> StreamFailureUsage | None:
         return self._failure.snapshot()
 
-    def decode_failure(self) -> ErrorEvent:
+    def decode_failure(self, message: str = "The stream contained invalid JSON.") -> ErrorEvent:
         return ErrorEvent(
             code="stream_decode_error",
-            message="The stream contained invalid JSON.",
+            message=message,
             recoverable=False,
             failure_usage=self.failure_usage(),
         )
@@ -169,36 +218,6 @@ class ChatCompletionsStreamMapper:
         raise PrismError.provider_response_error(
             f"OpenAI refused the request: {self._refusal}"
         ).with_stream_failure_usage(self.failure_usage())
-
-    def _accumulate_tool_calls(self, delta: dict[str, Any]) -> None:
-        """Merge fragments by ``index``, as the reference does.
-
-        A fragment carrying a NAME starts that call over, arguments included.
-        The id is the first non-empty one seen. A fragment that is not text
-        spoils the whole value (see ``ToolCall.append_argument_fragment``).
-        """
-        calls = delta.get("tool_calls")
-        if not isinstance(calls, list):
-            return
-
-        for position, raw in enumerate(calls):
-            if not isinstance(raw, dict):
-                continue
-
-            index = raw.get("index", position)
-            if not isinstance(index, int) or isinstance(index, bool):
-                index = position
-
-            current = self._tool_calls.get(index, {"id": "", "name": "", "args": ""})
-            name = _string(data_get(raw, "function.name"))
-            if name:
-                current = {**current, "name": name, "args": ""}
-
-            current["id"] = current["id"] or _string(raw.get("id"))
-            current["args"] = ToolCall.append_argument_fragment(
-                current["args"], data_get(raw, "function.arguments")
-            )
-            self._tool_calls[index] = current
 
 
 def _string(value: Any) -> str:

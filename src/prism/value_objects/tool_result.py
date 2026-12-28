@@ -45,8 +45,11 @@ class ToolResult:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ToolResult:
+        # The result of a call stored without an id (see ToolCall.from_dict()).
+        call_id = data.get("tool_call_id")
+
         return cls(
-            tool_call_id=data["tool_call_id"],
+            tool_call_id="" if call_id is None else call_id,
             tool_name=data["tool_name"],
             args=dict(data.get("args") or {}),
             result=data.get("result"),

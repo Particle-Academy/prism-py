@@ -15,7 +15,7 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason, ToolChoice
 from prism.errors import PrismError
-from prism.providers.replay_guards import build_id_keyed_messages
+from prism.providers.replay_guards import build_id_keyed_messages, refuse_invalid_tool_names
 from prism.providers.support import data_uri
 from prism.tool import Tool
 from prism.value_objects.media_file import Document, Image
@@ -66,7 +66,7 @@ def map_messages(
     Mistral weights the earliest system turn most heavily, and a caller who set
     one expects it to lead.
 
-    The pairing is checked on the messages built (see
+    The conversation is sent as it is stored (see
     :func:`build_id_keyed_messages`).
 
     :raises PrismError: ``unknown_message_type``, ``invalid_tool_call_id``,
@@ -206,6 +206,7 @@ def map_tools(tools: Sequence[Tool]) -> list[dict[str, Any]]:
     Declaration order is preserved. Tool order reaches the model and influences
     which tool it picks.
     """
+    refuse_invalid_tool_names(tools)
     return [
         {
             "type": "function",

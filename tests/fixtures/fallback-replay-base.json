@@ -1,0 +1,30 @@
+{
+ "N1": {
+  "calls": [
+   "toolu_2"
+  ],
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"q\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"fallback\"},{\"type\":\"text\",\"text\":\"again\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"lookup\",\"input\":{\"q\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"r toolu_2\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"e\"}]}],\"max_tokens\":4096}"
+ },
+ "N2": {
+  "calls": [],
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"q\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"fallback\"},{\"type\":\"text\",\"text\":\"again\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"e\"}]}],\"max_tokens\":4096}"
+ },
+ "N3": {
+  "calls": [
+   "toolu_2"
+  ],
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"q\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"lookup\",\"input\":{\"q\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"r toolu_2\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"e\"}]}],\"max_tokens\":4096}"
+ },
+ "N4": {
+  "calls": [
+   "toolu_2"
+  ],
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"q\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{\"query\":\"x\"}},{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[]},{\"type\":\"fallback\"},{\"type\":\"thinking\",\"thinking\":\"b\",\"signature\":\"s2\"},{\"type\":\"text\",\"text\":\"again\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"lookup\",\"input\":{\"q\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"r toolu_2\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"e\"}]}],\"max_tokens\":4096}"
+ },
+ "N5": {
+  "calls": [
+   "toolu_2"
+  ],
+  "body": "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"q\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"partial \"},{\"type\":\"fallback\"},{\"type\":\"text\",\"text\":\"again\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"lookup\",\"input\":{\"q\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"r toolu_2\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"e\"}]}],\"max_tokens\":4096}"
+ }
+}

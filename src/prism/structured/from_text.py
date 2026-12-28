@@ -47,4 +47,5 @@ def structured_from_text_response(
         tool_calls=tuple(call for step in steps for call in step.tool_calls),
         provider_tool_calls=tuple(call for step in steps for call in step.provider_tool_calls),
         tool_results=tuple(result for step in steps for result in step.tool_results),
+        usage_missing=response.usage_missing,
     )

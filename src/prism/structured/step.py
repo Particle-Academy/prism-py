@@ -29,6 +29,7 @@ class StructuredStep(Step):
             additional_content=dict(step.additional_content),
             raw=step.raw,
             tool_approval_requests=list(step.tool_approval_requests),
+            usage_missing=step.usage_missing,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -45,4 +46,5 @@ class StructuredStep(Step):
             "tool_results": [result.to_dict() for result in self.tool_results],
             "provider_tool_calls": [call.to_dict() for call in self.provider_tool_calls],
             "raw": self.raw,
+            **({"usage_missing": True} if self.usage_missing else {}),
         }

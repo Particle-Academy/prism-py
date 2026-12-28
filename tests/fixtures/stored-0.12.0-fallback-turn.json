@@ -1,0 +1,74 @@
+[
+ {
+  "additional_attributes": {},
+  "additional_content": [
+   {
+    "text": "go"
+   }
+  ],
+  "content": "go",
+  "type": "user"
+ },
+ {
+  "additional_content": {
+   "content_blocks": [
+    {
+     "signature": "sig-abandoned",
+     "thinking": "plan",
+     "type": "thinking"
+    },
+    {
+     "type": "fallback"
+    },
+    {
+     "text": "hi",
+     "type": "text"
+    }
+   ],
+   "stop_reason": "end_turn"
+  },
+  "content": "hi",
+  "tool_approval_requests": [],
+  "tool_calls": [
+   {
+    "arguments": {},
+    "id": "t1",
+    "name": "first_tool",
+    "reasoning_id": null,
+    "reasoning_summary": null,
+    "result_id": null
+   },
+   {
+    "arguments": {},
+    "id": "t2",
+    "name": "second_tool",
+    "reasoning_id": null,
+    "reasoning_summary": null,
+    "result_id": null
+   }
+  ],
+  "type": "assistant"
+ },
+ {
+  "tool_approval_responses": [],
+  "tool_results": [
+   {
+    "args": {},
+    "artifacts": [],
+    "result": "ok",
+    "tool_call_id": "t1",
+    "tool_call_result_id": null,
+    "tool_name": "first_tool"
+   },
+   {
+    "args": {},
+    "artifacts": [],
+    "result": "ok",
+    "tool_call_id": "t2",
+    "tool_call_result_id": null,
+    "tool_name": "second_tool"
+   }
+  ],
+  "type": "tool_result"
+ }
+]

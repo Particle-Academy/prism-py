@@ -65,8 +65,7 @@ def build_request_body(
         "metadata": request.provider_option("metadata"),
         "stop_sequences": request.provider_option("stop_sequences"),
         # ``effort`` is Prism's name for it; Anthropic reads it from
-        # output_config. This port used to drop it while the reference sent it
-        # (G-57).
+        # output_config.
         "output_config": {"effort": effort} if effort is not None else None,
     }
 

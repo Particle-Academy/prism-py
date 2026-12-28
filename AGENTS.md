@@ -74,11 +74,11 @@ is easy to reintroduce while factoring the two providers toward shared helpers.
 python -m pytest -ra
 ```
 
-CI runs `tests`, `static` and `conformance`.
+CI runs `tests`, `static`, `conformance` and `factcheck`.
 
 `agent/` is the MCP surface the Lab's team talks to. It listens on loopback and
-belongs there: an agent that can run a suite and spend tokens is remote code
-execution with a friendly name.
+belongs there: an agent that can run a suite is remote code execution with a
+friendly name.
 
 ## When core changes
 

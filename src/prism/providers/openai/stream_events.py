@@ -6,6 +6,9 @@ from typing import Any
 
 from prism._php import data_get
 from prism.enums import FinishReason
+from prism.providers.openai.maps import refusal_of, refuse_unclear_item
+from prism.providers.openai.streamed_calls import ARGUMENT_EVENTS
+from prism.providers.replay_guards import received_tool_name, refuse_another_spelling
 from prism.streaming.events import (
     ErrorEvent,
     StreamEndEvent,
@@ -18,9 +21,25 @@ from prism.streaming.events import (
 )
 from prism.value_objects.stream_failure_usage import StreamFailureUsage
 from prism.value_objects.tool_call import ToolCall
-from prism.value_objects.usage import Usage
+from prism.value_objects.usage import Usage, usage_counts_missing
 
-__all__ = ["map_stream_event"]
+__all__ = ["EVENT_TYPES", "map_stream_event"]
+
+#: The events read here or by the provider. Any other is ignored.
+EVENT_TYPES = (
+    "response.created",
+    "response.output_item.added",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.refusal.delta",
+    "response.refusal.done",
+    "response.output_item.done",
+    *ARGUMENT_EVENTS,
+    "response.completed",
+    "response.incomplete",
+    "response.failed",
+    "error",
+)
 
 
 def map_stream_event(
@@ -60,17 +79,27 @@ def map_stream_event(
         return _tool_call(payload)
 
     if kind in ("error", "response.failed"):
+        # Nested under `error`, under the response, or the event's own fields.
+        places = (payload.get("error"), data_get(payload, "response.error"), payload)
+        error = next(place for place in places if isinstance(place, dict))
         return ErrorEvent(
-            code=_str(data_get(payload, "error.code")) or "unknown_error",
-            message=_str(data_get(payload, "error.message"))
-            or "The provider reported an error mid-stream.",
+            code=_str(error.get("code")) or "unknown_error",
+            message=_str(error.get("message")) or "The provider reported an error mid-stream.",
             failure_usage=failure_usage,
         )
 
     if kind in ("response.completed", "response.incomplete"):
+        refuse_another_spelling(payload, ("response",))
+        refuse_another_spelling(payload.get("response"), ("status", "output"))
+        completed = kind == "response.completed"
+        words = refusal_of(data_get(payload, "response.output")) if completed else None
         return StreamEndEvent(
-            finish_reason=_finish_reason(payload),
+            finish_reason=_finish_reason(payload) if words is None else FinishReason.REFUSAL,
+            additional_content={} if words is None else {"refusal": words},
             usage=_usage(payload),
+            usage_missing=usage_counts_missing(
+                data_get(payload, "response.usage"), ("input_tokens", "output_tokens")
+            ),
         )
 
     return None
@@ -78,6 +107,8 @@ def map_stream_event(
 
 def _tool_call(payload: dict[str, Any]) -> StreamEvent | None:
     item = payload.get("item")
+    refuse_another_spelling(payload, ("item",))
+    refuse_unclear_item(item)
 
     # Only function calls become tool-call events. `output_item.done` also
     # closes ordinary message items, and treating those as tool calls would
@@ -88,8 +119,11 @@ def _tool_call(payload: dict[str, Any]) -> StreamEvent | None:
     return ToolCallEvent(
         tool_call=ToolCall(
             id=_str(item.get("call_id")) or _str(item.get("id")),
-            name=_str(item.get("name")),
+            name=received_tool_name(item.get("name")),
             arguments=ToolCall.storable_arguments(item.get("arguments")),
+            # An empty call_id is kept, as in a whole reply, so that sending
+            # the call back is refused. A usual call has its call_id as its id.
+            result_id="" if item.get("call_id") == "" else None,
         ),
         message_id=_str(payload.get("item_id")) or _str(item.get("id")),
     )

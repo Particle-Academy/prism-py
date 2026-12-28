@@ -31,9 +31,10 @@ jobs:
       # Tags, not a shallow clone: the staleness lockfile records versions as
       # git tags, and without them every repo reads as "unknown" and the
       # currency check compares nothing to nothing and passes.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Read pinned parity revision
         id: parity
@@ -44,14 +45,14 @@ jobs:
         run: node .github/scripts/parity-pin.mjs
 
       - name: Checkout prism-parity
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Particle-Academy/prism-parity
           ref: ${{ steps.parity.outputs.sha }}
           path: .parity
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 

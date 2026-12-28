@@ -8,13 +8,26 @@ from typing import Any
 from prism._php import data_get, where_not_null
 from prism.enums import FinishReason
 from prism.errors import PrismError
-from prism.providers.anthropic.maps import map_finish_reason, map_tool_calls
+from prism.providers.anthropic.maps import (
+    map_finish_reason,
+    map_messages,
+    map_tool_calls,
+    refuse_tool_uses_sharing_an_id,
+    refuse_unclear_block,
+    with_call_ids,
+)
 from prism.providers.anthropic.replay import response_content_blocks, thinking_blocks
+from prism.providers.replay_guards import (
+    refuse_another_spelling,
+    refuse_calls_that_could_not_follow,
+)
 from prism.text.request import Request
 from prism.text.response import Response
 from prism.text.response_builder import ResponseBuilder
 from prism.text.step import Step
 from prism.value_objects import Meta, ProviderRateLimit, Usage
+from prism.value_objects.messages import AssistantMessage
+from prism.value_objects.usage import usage_counts_missing
 
 __all__ = ["parse_text_response"]
 
@@ -27,9 +40,10 @@ def parse_text_response(
     """Parse a raw Messages body, with no HTTP involved.
 
     :raises PrismError: ``provider_response_error`` when the body is empty or
-        carries an error; ``tool_loop_not_supported`` when it finished on tool
-        use, which this slice does not implement -- better a clearly-coded
-        refusal than a half-executed loop.
+        carries an error; ``duplicate_tool_call_id`` when two of its calls
+        share an id; ``tool_loop_not_supported`` when it finished on tool use,
+        which this slice does not implement -- better a clearly-coded refusal
+        than a half-executed loop.
 
     A Length finish does NOT raise. It returns the partial response with
     ``finish_reason`` set, matching the reference; see the note in the body.
@@ -37,6 +51,12 @@ def parse_text_response(
     _validate(raw_body)
 
     finish_reason = map_finish_reason(raw_body)
+
+    refuse_another_spelling(raw_body, ("content",))
+    blocks = data_get(raw_body, "content", []) or []
+    for block in blocks:
+        refuse_unclear_block(block)
+    refuse_tool_uses_sharing_an_id(blocks)
 
     if finish_reason is FinishReason.TOOL_CALLS:
         raise PrismError.tool_loop_not_supported()
@@ -66,7 +86,13 @@ def parse_text_response(
     builder = ResponseBuilder()
     builder.add_step(_build_step(raw_body, request, finish_reason, rate_limits))
 
-    return builder.to_response()
+    response = builder.to_response()
+    refuse_calls_that_could_not_follow(
+        AssistantMessage(response.text, response.tool_calls, response.additional_content),
+        request.messages,
+        map_messages,
+    )
+    return response
 
 
 def _validate(data: Mapping[str, Any]) -> None:
@@ -90,18 +116,23 @@ def _build_step(
     finish_reason: FinishReason,
     rate_limits: Sequence[ProviderRateLimit],
 ) -> Step:
-    content: Sequence[Mapping[str, Any]] = data_get(data, "content", []) or []
+    content = with_call_ids(data_get(data, "content", []) or [], request.messages)
     replay = response_content_blocks(content, data.get("stop_reason") == "pause_turn")
 
     return Step(
         text=_output_text(content),
         finish_reason=finish_reason,
+        # The tool_use blocks after the last fallback block (map_tool_calls()). A
+        # whole reply that names no stop reason names nothing that cut its last
+        # call off, as in a stream whose message stopped.
         tool_calls=map_tool_calls(
-            [block for block in content if data_get(block, "type") == "tool_use"]
+            content,
+            FinishReason.STOP if data.get("stop_reason") is None else finish_reason,
         ),
         tool_results=[],
         provider_tool_calls=[],
         usage=_build_usage(data),
+        usage_missing=usage_counts_missing(data.get("usage"), ("input_tokens", "output_tokens")),
         meta=Meta(
             id=data_get(data, "id", ""),
             model=data_get(data, "model", ""),
@@ -137,8 +168,8 @@ def _output_text(content: Sequence[Mapping[str, Any]]) -> str:
 def _thinking(content: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The first thinking block's text and signature, as the reference keeps them.
 
-    The signature is what lets the block be sent back on a later tool-use turn
-    (G-57). It covers one block's text exactly, so the text kept beside it is
+    The signature is what lets the block be sent back on a later tool-use turn.
+    It covers one block's text exactly, so the text kept beside it is
     that block's, not every block joined: joined text under one signature is a
     block Anthropic would refuse. The convenience pair describes the first
     thinking block; thinking_blocks retains every signed or redacted block.

@@ -27,14 +27,17 @@ import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Concatenate, ParamSpec
 
 from prism.enums import ToolChoice
 from prism.providers.anthropic import request_body as anthropic_request_body_module
 from prism.providers.anthropic import response as anthropic_response_module
+from prism.providers.openai import maps as openai_maps
 from prism.providers.openai import request_body as request_body_module
 from prism.providers.openai import response as response_module
 from prism.value_objects import Text, UserMessage
+
+_P = ParamSpec("_P")
 
 __all__ = ["FAITHFUL", "Mutation", "for_probe", "installed", "known_ids", "scope_to_kinds"]
 
@@ -248,13 +251,16 @@ def _tool_choice_any_verbatim(original: Callable[[Any], Any]) -> Callable[[Any],
 
 
 def _tool_arguments_as_object(
-    original: Callable[..., list[dict[str, Any]]],
-) -> Callable[..., list[dict[str, Any]]]:
-    def map_messages(
-        messages: Sequence[Any],
-        system_prompts: Sequence[Any] = (),
-    ) -> list[dict[str, Any]]:
-        mapped = original(messages, system_prompts)
+    original: Callable[_P, list[dict[str, Any]]],
+) -> Callable[_P, list[dict[str, Any]]]:
+    """Decode a function_call's arguments into an object in the mapped output.
+
+    Takes exactly the parameters of the mapper it wraps (``_P``), so a change to
+    that mapper's signature is a type error here rather than a raise at run time.
+    """
+
+    def map_messages(*args: _P.args, **kwargs: _P.kwargs) -> list[dict[str, Any]]:
+        mapped = original(*args, **kwargs)
 
         for item in mapped:
             if item.get("type") == "function_call" and isinstance(item.get("arguments"), str):
@@ -266,24 +272,40 @@ def _tool_arguments_as_object(
 
 
 def _system_prompts_last(
-    original: Callable[..., list[dict[str, Any]]],
-) -> Callable[..., list[dict[str, Any]]]:
+    original: Callable[Concatenate[Sequence[Any], Sequence[Any], _P], list[dict[str, Any]]],
+) -> Callable[Concatenate[Sequence[Any], Sequence[Any], _P], list[dict[str, Any]]]:
     """Append the system prompts instead of prepending them.
 
     Also a rotation of the real output: a system prompt maps to exactly one
-    leading item, so the count is the offset.
+    leading item, so the count is the offset. Every parameter after the system
+    prompts is the wrapped mapper's own (``_P``) and is passed through.
     """
 
     def map_messages(
         messages: Sequence[Any],
-        system_prompts: Sequence[Any] = (),
+        system_prompts: Sequence[Any],
+        /,
+        *args: _P.args,
+        **kwargs: _P.kwargs,
     ) -> list[dict[str, Any]]:
-        mapped = original(messages, system_prompts)
+        mapped = original(messages, system_prompts, *args, **kwargs)
         prompt_count = len(system_prompts)
 
         return [*mapped[prompt_count:], *mapped[:prompt_count]]
 
     return map_messages
+
+
+def _install_tool_arguments_as_object() -> Callable[[], None]:
+    # Bound to the mapper the request body imports, by its typed public name, so
+    # ``_P`` is checked against its real signature.
+    wrapped = _tool_arguments_as_object(openai_maps.map_messages)
+    return _rebind(request_body_module, "map_messages", wrapped)
+
+
+def _install_system_prompts_last() -> Callable[[], None]:
+    wrapped = _system_prompts_last(openai_maps.map_messages)
+    return _rebind(request_body_module, "map_messages", wrapped)
 
 
 def _prompt_tokens_unadjusted(
@@ -335,7 +357,7 @@ _MUTATIONS: dict[str, Mutation] = {
     ),
     "tool-arguments-as-object": Mutation(
         id="tool-arguments-as-object",
-        install=_wrapping_installer(request_body_module, "map_messages", _tool_arguments_as_object),
+        install=_install_tool_arguments_as_object,
     ),
     "provider-tools-last": Mutation(
         id="provider-tools-last",
@@ -343,7 +365,7 @@ _MUTATIONS: dict[str, Mutation] = {
     ),
     "system-prompts-last": Mutation(
         id="system-prompts-last",
-        install=_wrapping_installer(request_body_module, "map_messages", _system_prompts_last),
+        install=_install_system_prompts_last,
     ),
     "prompt-tokens-unadjusted": Mutation(
         id="prompt-tokens-unadjusted",

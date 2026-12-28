@@ -6,3 +6,6 @@
 *.toml text eol=lf
 *.yml  text eol=lf
 py.typed text eol=lf
+
+# Recorded and shared test data: byte-exact.
+tests/fixtures/** -text

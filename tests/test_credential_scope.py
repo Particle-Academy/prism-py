@@ -407,6 +407,9 @@ def test_refuses_a_padded_url_before_a_custom_factory_runs() -> None:
         return _Stub()
 
     register_provider("credential-scope-padded", factory)
+    resolve_provider("credential-scope-padded", {"url": "https://configured.example/v1"})
+    assert called == [True]
+    called.clear()
     with pytest.raises(ValueError, match=URL_REFUSAL):
         resolve_provider("credential-scope-padded", {"url": " https://configured.example/v1"})
     assert called == []

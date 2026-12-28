@@ -12,6 +12,8 @@ from enum import Enum
 from typing import Any
 from urllib.parse import urlsplit
 
+from prism.errors import PrismError
+
 
 class Unset(Enum):
     VALUE = 0
@@ -94,6 +96,52 @@ def assert_clean_url(url: object) -> None:
             "That is not a valid provider url: a provider url must not contain"
             " whitespace or control characters."
         )
+
+
+#: Cut from both ends of a setting sent in a header: a key read from a file often ends in one.
+HEADER_ENDS = " \t\r\n"
+
+
+def secret_header(provider: str, setting: str, value: str | None) -> str:
+    """A key or an account id as its request header carries it, or ``""`` for none.
+
+    Checked where the headers are built, before anything is sent: the HTTP
+    stack's own refusal quotes the value.
+
+    :raises PrismError: ``invalid_request_header``; it names the setting only.
+    """
+    sent = (value or "").strip(HEADER_ENDS)
+    if any(char != "\t" and not " " <= char <= "~" for char in sent):
+        raise PrismError.invalid_request_header(provider, setting)
+    return sent
+
+
+def key_header(provider: str, value: str | None) -> str:
+    """The API key as its header carries it. ``""``, for a server without keys, sends none.
+
+    A key of only white space is a mistake: without its header the request would
+    go out with no key.
+
+    :raises PrismError: ``invalid_request_header``; it never repeats the value.
+    """
+    sent = secret_header(provider, "API key", value)
+    if value and not sent:
+        raise PrismError.blank_api_key(provider)
+    return sent
+
+
+def other_header(provider: str, name: str, value: str | None) -> str:
+    """Another setting for the header ``name``, or ``""`` for none.
+
+    Refused only for what :mod:`http.client` refuses: a line break that does not
+    fold the header, or a character outside Latin-1.
+
+    :raises PrismError: ``invalid_request_header``; it names the header only.
+    """
+    sent = (value or "").strip(HEADER_ENDS)
+    if any(char > "\xff" for char in sent) or re.search(r"\n(?![ \t])|\r(?![ \t\n])", sent):
+        raise PrismError.invalid_request_header(provider, f"{name} header")
+    return sent
 
 
 def configured_url(
@@ -181,6 +229,44 @@ def scoped_nullable_string(value: str | Unset | None, name: str, inherit: bool) 
     if value is UNSET and not inherit:
         return None
     return nullable_string(value, name)
+
+
+def call_ids_restart_setting(value: object) -> bool:
+    """The ``call_ids_restart_per_reply`` setting: off when absent, else a bool.
+
+    :raises ValueError: for any other value, ``None`` included; it is not named.
+    """
+    if value is UNSET:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError(
+            "That is not a valid call_ids_restart_per_reply setting: it must be True or False."
+        )
+    return value
+
+
+def assert_call_ids_restart_format(on: bool, api_format: str) -> None:
+    """The setting changes how chat-completions replies are read, and nothing else.
+
+    :raises ValueError: when it is on in any other format, where it would do nothing.
+    """
+    if on and api_format != "chat_completions":
+        raise ValueError(
+            "call_ids_restart_per_reply applies only to the chat_completions format:"
+            " remove it, or set api_format to 'chat_completions'."
+        )
+
+
+def refuse_call_ids_restart(value: object, provider: str) -> None:
+    """Refuse the setting, whatever its value, on a provider that does not take it.
+
+    :raises ValueError: naming the provider, never the value.
+    """
+    if value is not UNSET:
+        raise ValueError(
+            "call_ids_restart_per_reply applies only to OpenAI-compatible providers in the"
+            f" chat_completions format: {provider} does not take it."
+        )
 
 
 def anthropic_beta(value: str | Unset | None) -> str | None:

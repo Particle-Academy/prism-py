@@ -9,6 +9,7 @@ from prism.enums import Provider as ProviderName
 from prism.enums import ToolChoice
 from prism.errors import ErrorCode, PrismError
 from prism.providers.base import Provider
+from prism.providers.replay_guards import refuse_invalid_tool_names
 from prism.registry import resolve_provider
 from prism.streaming.events import StreamEvent
 from prism.text.request import Request
@@ -152,6 +153,15 @@ class PendingRequest:
     # -- tools -------------------------------------------------------------
 
     def with_tools(self, tools: Sequence[Tool]) -> PendingRequest:
+        """The tools the model may call.
+
+        :raises PrismError: ``invalid_tool_name`` for a tool whose name is not a
+            string, is empty, or is made only of invisible codepoints (the set
+            an empty id is read by). A visible name is kept exactly, never
+            normalised. The same check runs again when the request body is
+            built.
+        """
+        refuse_invalid_tool_names(tools)
         self._tools = list(tools)
         return self
 

@@ -88,21 +88,36 @@ def test_deltas_arrive_and_the_stream_ends_with_a_reason_and_usage() -> None:
     assert transport.sent.headers["Accept"] == "text/event-stream"
 
 
+_UNRECOGNISED = [
+    'data: {"type":"response.created","response":{"model":"gpt-4o"}}\n\n',
+    'data: {"type":"response.some_future_thing","payload":{}}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"Hi","item_id":"m1"}\n\n',
+]
+_COMPLETED = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+
+
 def test_an_unrecognised_event_type_is_ignored_rather_than_fatal() -> None:
     # OpenAI adds event types without warning. A mapper that raised would turn a
     # provider's additive change into an outage for every consumer.
-    stream, _ = _stream(
-        [
-            'data: {"type":"response.created","response":{"model":"gpt-4o"}}\n\n',
-            'data: {"type":"response.some_future_thing","payload":{}}\n\n',
-            'data: {"type":"response.output_text.delta","delta":"Hi","item_id":"m1"}\n\n',
-        ]
-    )
+    stream, _ = _stream([*_UNRECOGNISED, _COMPLETED])
 
     assert [event.type() for event in stream] == [
         StreamEventType.STREAM_START,
         StreamEventType.TEXT_DELTA,
+        StreamEventType.STREAM_END,
     ]
+
+
+def test_the_same_stream_without_response_completed_ends_as_incomplete() -> None:
+    stream, _ = _stream(_UNRECOGNISED)
+    events = list(stream)
+
+    assert [event.type() for event in events] == [
+        StreamEventType.STREAM_START,
+        StreamEventType.TEXT_DELTA,
+        StreamEventType.ERROR,
+    ]
+    assert isinstance(events[-1], ErrorEvent) and events[-1].code == "incomplete_stream"
 
 
 def test_a_mid_stream_error_is_an_event_not_an_exception() -> None:

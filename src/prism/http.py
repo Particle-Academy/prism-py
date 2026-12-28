@@ -16,6 +16,7 @@ import string
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -80,7 +81,7 @@ class HttpRequest:
     # When set, read at most this many bytes of the body plus ONE, so the caller
     # can tell "over the cap" without the transport holding all of it; and read
     # nothing when a declared Content-Length is already over it. Guarded media
-    # relies on this to bound an answer it does not trust (G-90). A Transport
+    # relies on this to bound an answer it does not trust. A Transport
     # that ignores it is still refused by the caller, after the memory is spent.
     max_body_bytes: int | None = None
     # Native per-request options have a deliberately narrow contract. They
@@ -140,10 +141,13 @@ class Transport(Protocol):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
+    """Gives the redirect back as it came. Its Location is not even parsed: urllib's
+    own handler does that first, and raises for one that is not a url."""
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> None:
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -193,10 +197,11 @@ class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
         if not location:
             return None
         fp.close()  # The redirect's own body is never read.
-        try:
+        newurl = None
+        with suppress(ValueError):
             newurl = urljoin(req.full_url, location)
-        except ValueError:
-            raise _redirect_refused(code, "a Location that is not a valid URL") from None
+        if newurl is None:  # Raised here, so it does not carry the parser's error.
+            raise _redirect_refused(code, "a Location that is not a valid URL")
         # As urllib does: a Location may hold characters a request line cannot.
         newurl = quote(newurl, encoding="iso-8859-1", safe=string.punctuation)
         new = self.redirect_request(req, fp, code, msg, headers, newurl)
@@ -265,6 +270,10 @@ ESCAPED_HOST_MESSAGE = (
 SCHEME_MESSAGE = (
     "The url is not an absolute http or https url, so the default transport did not send it."
 )
+PATH_MESSAGE = (
+    "The url holds a character after the host that a request cannot carry, so the default"
+    " transport did not send it."
+)
 
 
 def _urllib_request(request: HttpRequest) -> urllib.request.Request:
@@ -280,29 +289,42 @@ def _urllib_request(request: HttpRequest) -> urllib.request.Request:
       ``file:``, ``ftp:`` and ``data:`` urls;
     - any ``@`` in the host urllib read, written or percent-encoded, is refused;
     - a url urllib cannot parse is refused, without its own error, which
-      quotes the url.
+      quotes the url;
+    - so is one whose path or query holds a control character, a space or a
+      character outside ASCII: :mod:`http.client` refuses it with an error that
+      holds both.
 
     Each is ``scheme_not_allowed``, as prism-ts refuses a url ``fetch`` cannot
     send, and no message names any part of the url. A transport passed in is
     not held to this: it receives the url as given.
     """
-    try:
+    raw = None
+    with suppress(ValueError):
         raw = urllib.request.Request(
             url=request.url,
             data=request.body,
             headers=request.headers,
             method=request.method,
         )
-    except ValueError:
-        raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, SCHEME_MESSAGE) from None
+    if raw is None:  # Raised here, so it does not carry urllib's error, which quotes the url.
+        raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, SCHEME_MESSAGE)
     if raw.type.translate(_ASCII_FOLD) not in ("http", "https") or not raw.host:
         raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, SCHEME_MESSAGE)
     if "@" in raw.host or "@" in unquote(raw.host):
         raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, USERINFO_MESSAGE)
     # urllib percent-decodes the host it read; anything that checked the url as
     # written (a pin, a guard) would then judge a different host.
-    if raw.host != urlsplit(raw.full_url).netloc:
+    parts = urlsplit(raw.full_url)
+    if raw.host != parts.netloc:
         raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, ESCAPED_HOST_MESSAGE)
+    port_read = False
+    with suppress(ValueError):
+        parts.port  # noqa: B018 - http.client's own error quotes a port it cannot read
+        port_read = True
+    if not port_read:
+        raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, SCHEME_MESSAGE)
+    if any(not "!" <= char <= "~" for char in raw.selector):
+        raise PrismError(ErrorCode.SCHEME_NOT_ALLOWED, PATH_MESSAGE)
     return raw
 
 

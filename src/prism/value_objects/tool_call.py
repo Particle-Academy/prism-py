@@ -7,6 +7,7 @@ import math
 import re
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 
@@ -57,24 +58,29 @@ class ToolCall:
     def decoded_arguments(self) -> dict[str, Any]:
         """The arguments as a mapping, decoding the string form if needed.
 
-        A JSON ``null`` and an empty list mean none were given. Anything else
-        that is not a map of named values is refused rather than read as no
-        arguments, so a tool is never run on an empty mapping the model did not
-        send.
+        An empty string, the text ``0``, a JSON ``null``, an empty list and a
+        ``None`` value mean none were given. Anything else that is not a map of
+        named values is refused rather than read as no arguments, so a tool is
+        never run on an empty mapping the model did not send.
+
+        A new copy each time, nested values included, so a tool that changes what
+        it was given does not change this call.
 
         :raises PrismError: with code ``malformed_tool_call_arguments`` when the
             arguments cannot be decoded or are not named values. Failing here,
             at mapping time, is the point: the alternative is a malformed
             function call reaching the provider.
         """
-        # PHP treats "0" as falsy and the reference short-circuits on it; both
-        # it and the empty string decode to no arguments rather than failing.
-        if isinstance(self.arguments, str) and self.arguments in ("", "0"):
+        # The text "0" is falsy in the reference, which reads it as no arguments.
+        if self.arguments is None or self.arguments in ("", "0"):
             return {}
 
-        decoded: Any = (
-            self._decode(self.arguments) if isinstance(self.arguments, str) else self.arguments
-        )
+        decoded: Any = self.arguments
+        if isinstance(decoded, str):
+            decoded = self._decode(decoded)
+        elif isinstance(decoded, dict):
+            # Copied before it is checked, so the value checked is the one returned.
+            decoded = self._copy(decoded)
 
         if decoded is None or decoded == []:
             return {}
@@ -125,6 +131,18 @@ class ToolCall:
 
         return text + fragment if isinstance(fragment, str) else f"]{text}"
 
+    def cut_off(self) -> ToolCall:
+        """This call in a reply that ended before the call did.
+
+        Arguments that never arrived are not "no arguments": they become
+        unusable, so a tool is not run on an empty mapping the model did not
+        send. Arguments that did arrive are kept as they are.
+        """
+        if self.arguments not in ("", {}):
+            return self
+
+        return replace(self, arguments=_UNUSABLE_ARGUMENTS_RECORD)
+
     def replayable_arguments_text(self) -> str:
         """The arguments as text for a provider field that carries them as written.
 
@@ -164,11 +182,16 @@ class ToolCall:
         return replace(self, arguments={})
 
     def _decode(self, text: str) -> Any:
-        try:
-            return _independent_of_caller_stack(lambda: _loads(text))
-        except (ValueError, RuntimeError) as exc:
+        with suppress(ValueError, RuntimeError):
             # RuntimeError covers RecursionError, and a thread that could not start.
-            raise PrismError.malformed_tool_call_arguments(self.name) from exc
+            return _independent_of_caller_stack(lambda: _loads(text))
+        # Raised here, so it does not carry the decoder's error, which holds the text.
+        raise PrismError.malformed_tool_call_arguments(self.name)
+
+    def _copy(self, arguments: dict[str, Any]) -> Any:
+        with suppress(ValueError, RuntimeError):
+            return _independent_of_caller_stack(lambda: _plain_copy(arguments, set()))
+        raise PrismError.malformed_tool_call_arguments(self.name)
 
     def to_dict(self) -> dict[str, Any]:
         """The stored record.
@@ -193,15 +216,49 @@ class ToolCall:
     def from_dict(cls, data: Mapping[str, Any]) -> ToolCall:
         # A record marked unusable stays unusable, whatever arguments it carries.
         malformed = data.get("arguments_malformed") is True
+        # A provider may leave a call's own id out, and such a call was stored
+        # with a null one: it has no id, and pairs by its result id.
+        call_id = data.get("id")
 
         return cls(
-            id=data["id"],
+            id="" if call_id is None else call_id,
             name=data["name"],
             arguments=_UNUSABLE_ARGUMENTS_RECORD if malformed else data["arguments"],
             result_id=data.get("result_id"),
             reasoning_id=data.get("reasoning_id"),
             reasoning_summary=data.get("reasoning_summary"),
         )
+
+
+def _plain_copy(value: Any, inside: set[int]) -> Any:
+    """``value`` with every dict, list and tuple in it read once into a new dict or list.
+
+    ``inside`` holds the containers around the value. One stack frame a level,
+    so the deepest value accepted fits a new thread's stack.
+
+    :raises ValueError: for a container inside itself, one nested deeper than
+        the limit, or two keys with the same text
+    """
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    if id(value) in inside or len(inside) >= _MAX_ARGUMENT_DEPTH:
+        raise ValueError("The arguments contain themselves or are nested too deep.")
+
+    inside.add(id(value))
+    if isinstance(value, dict):
+        named: dict[Any, Any] = {}
+        for key, item in value.items():
+            text = str.__str__(key) if isinstance(key, str) else key
+            if text in named:
+                raise ValueError("Two keys have the same text.")
+            named[text] = _plain_copy(item, inside)
+        copied: Any = named
+    else:
+        copied = []
+        for item in value:
+            copied.append(_plain_copy(item, inside))
+    inside.discard(id(value))
+    return copied
 
 
 def _loads(text: str) -> Any:

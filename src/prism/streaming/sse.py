@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 
 __all__ = ["sse_data"]
 
+# What OpenAI and Mistral close a stream with. It is not JSON, and nothing after
+# it is read: a server may leave the connection open.
+_DONE = "[DONE]"
 
-def sse_data(chunks: Iterable[str]) -> Iterator[str]:
+
+def sse_data(chunks: Iterable[str]) -> Generator[str, None, bool]:
     """Yield the ``data:`` payloads out of a chunked SSE body.
 
     THE TRANSPORT YIELDS CHUNKS, NOT LINES, and this is where that costs
@@ -21,6 +25,8 @@ def sse_data(chunks: Iterable[str]) -> Iterator[str]:
     comments; neither provider this port speaks to uses them for anything the
     payload does not already say, and inventing meaning for them would be
     guessing at a protocol rather than reading it.
+
+    Returns whether the stream ended with ``[DONE]``.
     """
     buffer = ""
 
@@ -34,6 +40,8 @@ def sse_data(chunks: Iterable[str]) -> Iterator[str]:
             line, buffer = buffer.split("\n", 1)
             payload = _payload(line)
 
+            if payload == _DONE:
+                return True
             if payload is not None:
                 yield payload
 
@@ -41,8 +49,9 @@ def sse_data(chunks: Iterable[str]) -> Iterator[str]:
     # the last event of any stream a server closes without one.
     payload = _payload(buffer)
 
-    if payload is not None:
+    if payload is not None and payload != _DONE:
         yield payload
+    return payload == _DONE
 
 
 def _payload(line: str) -> str | None:
@@ -55,6 +64,4 @@ def _payload(line: str) -> str | None:
     payload = line[5:]
     payload = payload[1:] if payload.startswith(" ") else payload
 
-    # "[DONE]" is OpenAI's sentinel, not JSON. Filtered here rather than left
-    # for the caller to parse and fail on.
-    return None if payload == "" or payload == "[DONE]" else payload
+    return None if payload == "" else payload

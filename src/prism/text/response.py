@@ -31,6 +31,9 @@ class Response:
     messages: list[Message]
     additional_content: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] | None = None
+    # Any step lacked usage: the counts in ``usage`` are then not real and
+    # must not be read as zero cost.
+    usage_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,4 +47,5 @@ class Response:
             "messages": [message.to_dict() for message in self.messages],
             "additional_content": self.additional_content,
             "raw": self.raw,
+            **({"usage_missing": True} if self.usage_missing else {}),
         }

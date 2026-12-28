@@ -30,9 +30,13 @@ from prism.providers.config import (
     configured_string,
     configured_url,
     inherits_environment_credentials,
+    key_header,
+    other_header,
+    refuse_call_ids_restart,
     scoped_string,
     thinking_budget_default,
 )
+from prism.providers.replay_guards import names_the_way_out
 from prism.streaming.events import ErrorEvent, StreamEvent
 from prism.streaming.failure_usage import failure_aware_sse
 from prism.structured.from_text import structured_from_text_response
@@ -76,7 +80,9 @@ class Anthropic(Provider):
         stream_transport: StreamTransport | None = None,
         timeout: float | None = None,
         default_thinking_budget: Any = UNSET,
+        call_ids_restart_per_reply: object = UNSET,
     ) -> None:
+        refuse_call_ids_restart(call_ids_restart_per_reply, "Anthropic")
         resolved_url = configured_url(url, "ANTHROPIC_URL", DEFAULT_URL, DEFAULT_URL)
         # Environment credentials belong to the environment's endpoint only.
         inherit = url is UNSET or inherits_environment_credentials(
@@ -93,6 +99,7 @@ class Anthropic(Provider):
         self._transport: Transport = transport or UrllibTransport()
         self._stream_transport: StreamTransport = stream_transport or UrllibStreamTransport()
 
+    @names_the_way_out
     def text(self, request: Request) -> Response:
         return self._send(request, build_request_body(request, self.default_thinking_budget))
 
@@ -121,6 +128,7 @@ class Anthropic(Provider):
 
         return parse_text_response(request, decoded, parse_rate_limits(response.headers))
 
+    @names_the_way_out
     def stream(self, request: Request) -> Iterator[StreamEvent]:
         """The same generation, delivered as it arrives.
 
@@ -154,10 +162,10 @@ class Anthropic(Provider):
                 body=text,
             )
 
-        return self._events(response.chunks)
+        return self._events(response.chunks, request)
 
-    def _events(self, chunks: Iterator[str]) -> Iterator[StreamEvent]:
-        mapper = AnthropicStreamMapper()
+    def _events(self, chunks: Iterator[str], request: Request) -> Iterator[StreamEvent]:
+        mapper = AnthropicStreamMapper(request.messages)
 
         with closing(failure_aware_sse(chunks, mapper.failure_usage)) as payloads:
             for payload in payloads:
@@ -172,9 +180,14 @@ class Anthropic(Provider):
 
                 if event is not None:
                     yield event
+                # The stream ends at message_stop, or at a failure: the calls
+                # and the end are released by finish(), and nothing after is read.
+                if mapper.stopped() or mapper.failed():
+                    break
 
         yield from mapper.finish()
 
+    @names_the_way_out
     def structured(self, request: StructuredRequest) -> StructuredResponse:
         """Structured output through Anthropic's native output_config.format."""
         return structured_from_text_response(
@@ -189,15 +202,15 @@ class Anthropic(Provider):
             "Content-Type": "application/json",
             "Accept": "application/json",
             "Content-Length": str(content_length),
-            "anthropic-version": self.api_version,
+            "anthropic-version": other_header("Anthropic", "anthropic-version", self.api_version),
         }
 
         # Anthropic authenticates with x-api-key, not a bearer token. Omitted
         # entirely when not configured, rather than sent empty.
-        if self.api_key:
-            headers["x-api-key"] = self.api_key
-        if self.beta_features:
-            headers["anthropic-beta"] = self.beta_features
+        if key := key_header("Anthropic", self.api_key):
+            headers["x-api-key"] = key
+        if beta := other_header("Anthropic", "anthropic-beta", self.beta_features):
+            headers["anthropic-beta"] = beta
 
         return headers
 
@@ -206,7 +219,7 @@ class Anthropic(Provider):
 
         try:
             decoded = json.loads(text) if text else None
-        except ValueError:
+        except (ValueError, RecursionError):
             decoded = None
 
         if not isinstance(decoded, dict):
@@ -224,10 +237,12 @@ def _loads(text: str) -> dict[str, Any]:
 
 
 def _stream_loads(text: str) -> dict[str, Any] | None:
-    """Distinguish malformed JSON from an unknown, valid payload."""
+    """What a stream sent, None when it is no object. Nothing at all is an empty one."""
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
-    return parsed if isinstance(parsed, dict) else {}
+    if parsed in (None, "", []):
+        return {}
+    return parsed if isinstance(parsed, dict) else None

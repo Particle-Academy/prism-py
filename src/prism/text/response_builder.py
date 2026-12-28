@@ -51,6 +51,7 @@ class ResponseBuilder:
             # calls folded in above — that fold is for the assistant message.
             additional_content=final.additional_content,
             raw=final.raw,
+            usage_missing=any(step.usage_missing for step in self.steps),
         )
 
     def _total_usage(self) -> Usage:

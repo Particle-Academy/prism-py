@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 from prism.errors import ErrorCode, PrismError
@@ -232,13 +233,12 @@ def assert_per_call_url(url: str, *, allow_private: bool = False) -> None:
         raise PrismError(ErrorCode.NON_ASCII_HOST_USE_PUNYCODE, PUNYCODE_MESSAGE)
 
     # 3. Parse. The parser's host drops any userinfo.
-    try:
+    host = None
+    with suppress(ValueError):
         parts = urlsplit(url)
-        host = parts.hostname
         parts.port  # noqa: B018 - an unparseable port is an unparseable url
-    except ValueError:
-        # Not chained: the parser's message quotes the url.
-        raise _scheme() from None
+        host = parts.hostname
+    # Raised here, so it does not carry the parser's error, which quotes the url.
     if not host:
         raise _scheme()
 

@@ -448,7 +448,7 @@ def test_a_credential_that_is_not_text_is_refused_without_echoing_it(field: str)
     assert "12345678" not in str(raised.value)
 
 
-@pytest.mark.parametrize("value", ["sk-test-vllm\n", "sk-test vllm", "sk-test-vllm\u200b"])
+@pytest.mark.parametrize("value", ["sk-test vllm", "sk-test-vllm\u200b"])
 @pytest.mark.parametrize("field", ["api_key", "organization", "project"])
 def test_a_credential_with_whitespace_or_controls_is_refused_without_echoing_it(
     field: str, value: str
@@ -459,6 +459,39 @@ def test_a_credential_with_whitespace_or_controls_is_refused_without_echoing_it(
         configure_providers({"my-vllm": entry(**{field: value})})
 
     assert "sk-test" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "header", "sent"),
+    [
+        ("api_key", "Authorization", "Bearer sk-test-vllm"),
+        ("organization", "OpenAI-Organization", "sk-test-vllm"),
+        ("project", "OpenAI-Project", "sk-test-vllm"),
+    ],
+)
+def test_a_line_break_at_the_end_of_a_credential_is_not_sent(
+    wire: Recorder, field: str, header: str, sent: str
+) -> None:
+    configure_providers({"my-vllm": entry(**{field: "sk-test-vllm\n"})})
+
+    assert ask("my-vllm") == "hi"
+
+    [request] = wire.sent
+    assert request.header(header) == sent
+
+
+@pytest.mark.parametrize("value", [" ", "\n", " \t\r\n"], ids=["space", "newline", "all"])
+@pytest.mark.parametrize("field", ["api_key", "organization", "project"])
+def test_a_credential_of_only_white_space_is_refused(
+    wire: Recorder, field: str, value: str
+) -> None:
+    # Taken for no credential, the request would go out without one.
+    with pytest.raises(ValueError, match="without whitespace or control characters"):
+        configure_providers({"my-vllm": entry(**{field: value})})
+    configure_providers({"my-vllm": entry()})
+    with pytest.raises(ValueError, match="without whitespace or control characters"):
+        ask("my-vllm", {field: value})
+    assert wire.sent == []
 
 
 def test_a_per_call_credential_is_held_to_the_same_rule(wire: Recorder) -> None:

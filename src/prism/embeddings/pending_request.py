@@ -59,15 +59,16 @@ class EmbeddingsPendingRequest:
         should find out on the line that names it, not inside a provider call
         already billed for the inputs that came before it.
         """
+        message = f"Could not read the embeddings input file [{path}]."
         try:
             self._inputs.append(Path(path).read_text(encoding="utf-8"))
+            return self
         except OSError as error:
-            raise PrismError(
-                ErrorCode.UNREADABLE_INPUT_FILE,
-                f"Could not read the embeddings input file [{path}].",
-            ) from error
+            raise PrismError(ErrorCode.UNREADABLE_INPUT_FILE, message) from error
+        except UnicodeDecodeError:
+            pass  # Raised below, so it does not carry the decoder's error, which holds the bytes.
 
-        return self
+        raise PrismError(ErrorCode.UNREADABLE_INPUT_FILE, message)
 
     def with_provider_options(self, options: dict[str, Any]) -> EmbeddingsPendingRequest:
         self._provider_options = dict(options)

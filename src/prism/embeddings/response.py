@@ -17,6 +17,8 @@ class EmbeddingsResponse:
     usage: EmbeddingsUsage = field(default_factory=lambda: EmbeddingsUsage(None))
     meta: Meta = field(default_factory=lambda: Meta(id="", model=""))
     raw: dict[str, Any] | None = None
+    # The provider sent no token count: ``usage.tokens`` is then None.
+    usage_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -24,4 +26,5 @@ class EmbeddingsResponse:
             "usage": self.usage.to_dict(),
             "meta": self.meta.to_dict(),
             "raw": None if self.raw is None else dict(self.raw),
+            **({"usage_missing": True} if self.usage_missing else {}),
         }
