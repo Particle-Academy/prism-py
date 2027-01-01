@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from prism._php import data_get
+from prism._php import data_get, where_not_null
 from prism.enums import FinishReason
 from prism.providers.openai.maps import refusal_of, refuse_unclear_item
+from prism.providers.openai.output_text import phase_of
 from prism.providers.openai.streamed_calls import ARGUMENT_EVENTS
 from prism.providers.replay_guards import received_tool_name, refuse_another_spelling
 from prism.streaming.events import (
@@ -98,7 +99,9 @@ def map_stream_event(
         words = refusal_of(data_get(payload, "response.output")) if completed else None
         return StreamEndEvent(
             finish_reason=_finish_reason(payload) if words is None else FinishReason.REFUSAL,
-            additional_content={} if words is None else {"refusal": words},
+            additional_content=where_not_null(
+                {"phase": phase_of(data_get(payload, "response.output")), "refusal": words}
+            ),
             usage=_usage(payload),
             usage_missing=usage_counts_missing(
                 data_get(payload, "response.usage"), ("input_tokens", "output_tokens")

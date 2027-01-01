@@ -28,3 +28,11 @@ def output_text(output: Sequence[Any], *, last_message_only: bool = False) -> st
             if data_get(part, "type") == "output_text" and isinstance(text, str):
                 texts.append(text)
     return "".join(texts)
+
+
+def phase_of(output: Any) -> str | None:
+    """The phase the last message of the output says it is in, or None when it says none."""
+    items = output if isinstance(output, list) else []
+    messages = [item for item in items if data_get(item, "type") == "message"]
+    phase = data_get(messages[-1], "phase") if messages else None
+    return phase if isinstance(phase, str) else None

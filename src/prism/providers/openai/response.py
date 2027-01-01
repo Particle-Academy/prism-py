@@ -18,7 +18,7 @@ from prism.providers.openai.maps import (
     refuse_unclear_item,
     reply_is_finished,
 )
-from prism.providers.openai.output_text import output_text
+from prism.providers.openai.output_text import output_text, phase_of
 from prism.providers.openai.replay import response_replay_items
 from prism.providers.openai.request_body import build_input
 from prism.providers.replay_guards import (
@@ -167,13 +167,13 @@ def _build_additional_content(
     if structured:
         return where_not_null(
             {
-                "refusal": refusal_of(output),
                 "output_items": response_replay_items(output) or None,
+                "phase": phase_of(output),
+                "refusal": refusal_of(output),
             }
         )
     return where_not_null(
         {
-            "refusal": refusal_of(output),
             "searchQueries": _web_search_actions(output, "search", "query") or None,
             "openPageUrls": _web_search_actions(output, "open_page", "url") or None,
             "findInPagePatterns": _web_search_actions(output, "find_in_page", "pattern") or None,
@@ -181,6 +181,8 @@ def _build_additional_content(
             "generatedImages": _generated_images(output) or None,
             "imageGenerationCalls": _image_generation_calls(output) or None,
             "output_items": response_replay_items(output) or None,
+            "phase": phase_of(output),
+            "refusal": refusal_of(output),
         }
     )
 

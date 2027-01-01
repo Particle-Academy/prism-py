@@ -11,8 +11,10 @@ from tests.stream_fakes import Transport, ev
 from prism import FinishReason, Prism, PrismError
 from prism.http import HttpRequest, HttpResponse
 from prism.providers.openai.batch import parse_batch_results
+from prism.providers.openai.request_body import build_request_body
 from prism.schema import ObjectSchema, StringSchema
 from prism.streaming.events import StreamEndEvent, TextDeltaEvent
+from prism.value_objects.messages import UserMessage
 
 
 def part(text: Any) -> dict[str, Any]:
@@ -299,3 +301,51 @@ def test_a_stream_starts_a_text_for_a_message_only_under_the_id_its_text_has() -
         ("tool_call", "fc_1"),
         ("stream_end", None),
     ]
+
+
+ALL_PHASES = [commentary("Let me look."), final("One. ", "Two."), commentary("Done.")]
+
+
+def stream_end(output: list[Any]) -> dict[str, Any]:
+    response = {"status": "completed", "output": output}
+    chunks = [ev({"type": "response.completed", "response": response})]
+    config = {"api_key": "sk-test", "stream_transport": Transport(chunks)}
+    request = Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi")
+    return list(request.as_stream())[-1].to_dict()
+
+
+def test_the_phase_is_that_of_the_last_message_on_response_step_and_message() -> None:
+    response = ask(ALL_PHASES)
+
+    for one in (response, response.steps[0], response.messages[-1]):
+        assert one.additional_content["phase"] == "commentary"
+        assert one.additional_content["output_items"] == ALL_PHASES
+    assert list(response.additional_content) == ["reasoningSummaries", "output_items", "phase"]
+    assert response.to_dict()["additional_content"]["phase"] == "commentary"
+
+
+def test_the_phase_stands_in_front_of_the_words_of_a_refusal() -> None:
+    response = ask([message({"type": "refusal", "refusal": "No."}, phase="final_answer")])
+
+    assert list(response.additional_content)[-3:] == ["output_items", "phase", "refusal"]
+
+
+@pytest.mark.parametrize("more", [{}, {"phase": None}, {"phase": 1}])
+def test_no_phase_when_the_last_message_says_none(more: dict[str, Any]) -> None:
+    output = [final("One."), message(part("Two."), **more)]
+
+    assert "phase" not in ask(output).additional_content
+    assert "phase" not in stream_end(output)
+
+
+def test_the_phase_is_given_at_the_end_of_a_stream() -> None:
+    assert stream_end(ALL_PHASES)["phase"] == "commentary"
+
+
+def test_the_phase_is_sent_back_with_each_message_in_the_next_turn_and_only_there() -> None:
+    messages = [*ask(ALL_PHASES).messages, UserMessage("More")]
+    request = Prism.text().using("openai", "gpt-4o", {"api_key": "sk-test"}).with_messages(messages)
+    body = build_request_body(request.to_request())
+
+    assert body["input"][1:-1] == ALL_PHASES
+    assert "phase" not in body
