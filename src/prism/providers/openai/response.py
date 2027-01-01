@@ -116,16 +116,11 @@ def _build_step(
 ) -> Step:
     output: list[Mapping[str, Any]] = list(data_get(data, "output", []) or [])
 
-    # The LAST output item holds the answer. On a reasoning model the earlier
-    # items are the thinking, and on an empty output there is no item at all —
-    # which is a response the provider is entitled to send.
-    text = data_get(data, "output.{last}.content.0.text")
-
     # At the token limit the last call may be cut off, also in a reply called completed.
     at_the_limit = data_get(data, "incomplete_details.reason") == "max_output_tokens"
 
     return Step(
-        text="" if text is None else text,
+        text=_output_text(output, last_message_only=structured),
         finish_reason=finish_reason,
         tool_calls=map_tool_calls(calls, FinishReason.LENGTH if at_the_limit else finish_reason),
         tool_results=[],
@@ -143,6 +138,27 @@ def _build_step(
         additional_content=_build_additional_content(output, structured=structured),
         raw=dict(data),
     )
+
+
+def _output_text(output: Sequence[Any], *, last_message_only: bool) -> str:
+    """The reply text, as the reference reads it.
+
+    Every text part, in order, of the messages of the final answer, or of every
+    message when none is labelled as the final answer. Without a message, that
+    of the last output item. A structured answer is read from the last of those
+    messages alone: two of them joined would be no JSON.
+    """
+    messages = [item for item in output if data_get(item, "type") == "message"]
+    answers = [item for item in messages if data_get(item, "phase") == "final_answer"]
+    read = answers or messages or list(output[-1:])
+    texts = []
+    for item in read[-1:] if last_message_only else read:
+        content = data_get(item, "content")
+        for part in content if isinstance(content, list) else []:
+            text = data_get(part, "text")
+            if data_get(part, "type") == "output_text" and isinstance(text, str):
+                texts.append(text)
+    return "".join(texts)
 
 
 def _build_usage(data: Mapping[str, Any]) -> Usage:

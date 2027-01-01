@@ -1,0 +1,189 @@
+"""An OpenAI Responses answer may come in several text parts and in several messages."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from tests.stream_fakes import Transport, ev
+
+from prism import FinishReason, Prism
+from prism.http import HttpRequest, HttpResponse
+from prism.schema import ObjectSchema, StringSchema
+from prism.streaming.events import StreamEndEvent, TextDeltaEvent
+
+
+def part(text: Any) -> dict[str, Any]:
+    return {"type": "output_text", "text": text, "annotations": []}
+
+
+def message(*content: Any, **more: Any) -> dict[str, Any]:
+    base = {"type": "message", "status": "completed", "role": "assistant"}
+    return {**base, "content": list(content), **more}
+
+
+def final(*texts: str) -> dict[str, Any]:
+    return message(*map(part, texts), phase="final_answer")
+
+
+def commentary(text: str) -> dict[str, Any]:
+    return message(part(text), phase="commentary")
+
+
+def other(*content: Any) -> dict[str, Any]:
+    return {"type": "a_new_kind", "status": "completed", "content": list(content)}
+
+
+def answering(output: list[Any], **more: Any) -> dict[str, Any]:
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    body = {"id": "r1", "model": "m", "status": "completed", "output": output, "usage": usage}
+
+    class Whole:
+        def send(self, request: HttpRequest) -> HttpResponse:
+            return HttpResponse(status=200, headers={}, body=json.dumps({**body, **more}).encode())
+
+    return {"api_key": "sk-test", "transport": Whole()}
+
+
+def ask(output: list[Any], **more: Any) -> Any:
+    config = answering(output, **more)
+    return Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi").as_text()
+
+
+REASONING = {"type": "reasoning", "id": "rs_1", "summary": []}
+ONE_TWO = (part("One. "), part("Two."))
+
+
+@pytest.mark.parametrize(
+    ("output", "text"),
+    [
+        pytest.param(
+            [message(part("One. "), part("Two. "), part("Three."))],
+            "One. Two. Three.",
+            id="every part of the message",
+        ),
+        pytest.param(
+            [message(part("One. ")), message(part("Two."))],
+            "One. Two.",
+            id="every message when none says its phase",
+        ),
+        pytest.param(
+            [commentary("Let me look."), final("One. ", "Two.")],
+            "One. Two.",
+            id="the final answer without the commentary",
+        ),
+        pytest.param(
+            [final("One. "), commentary("More to come."), final("Two.")],
+            "One. Two.",
+            id="every message of the final answer",
+        ),
+        pytest.param(
+            [final("One."), commentary("Done.")],
+            "One.",
+            id="the final answer in front of commentary",
+        ),
+        pytest.param(
+            [commentary("One. "), commentary("Two.")],
+            "One. Two.",
+            id="commentary when there is nothing else",
+        ),
+        pytest.param(
+            [REASONING, message(*ONE_TWO)], "One. Two.", id="the message behind a reasoning item"
+        ),
+        pytest.param(
+            [message(*ONE_TWO), other(part("no"))],
+            "One. Two.",
+            id="the message in front of another item",
+        ),
+        pytest.param(
+            [other(part("no")), other(*ONE_TWO)],
+            "One. Two.",
+            id="the last item when there is no message",
+        ),
+        pytest.param(
+            [
+                message(
+                    ONE_TWO[0], {"type": "a_new_part", "text": "no"}, part(None), "no", ONE_TWO[1]
+                )
+            ],
+            "One. Two.",
+            id="only parts that are text",
+        ),
+    ],
+)
+def test_the_text_of_an_answer(output: list[Any], text: str) -> None:
+    assert ask(output).text == text
+
+
+def test_the_text_beside_a_refusal() -> None:
+    response = ask([message(ONE_TWO[0], {"type": "refusal", "refusal": "No."}, ONE_TWO[1])])
+
+    assert response.text == "One. Two."
+    assert response.finish_reason is FinishReason.REFUSAL
+
+
+def test_the_text_of_a_response_that_a_filter_cut_off() -> None:
+    response = ask(
+        [message(*ONE_TWO, status="incomplete")],
+        status="incomplete",
+        incomplete_details={"reason": "content_filter"},
+    )
+
+    assert response.text == "One. Two."
+    assert response.finish_reason is FinishReason.CONTENT_FILTER
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param([message(part('{"name":'), part('"Ada"}'))], id="every part of the message"),
+        pytest.param(
+            [final('{"name":', '"Ada"}'), commentary("Done.")],
+            id="the final answer, not the commentary behind it",
+        ),
+        pytest.param(
+            [final('{"name":"Bob"}'), final('{"name":"Ada"}')],
+            id="the last message of the final answer",
+        ),
+        pytest.param(
+            [message(part('{"name":"Bob"}')), message(part('{"name":"Ada"}'))],
+            id="the last message when none says its phase",
+        ),
+    ],
+)
+def test_what_a_structured_answer_is_read_from(output: list[Any]) -> None:
+    response = (
+        Prism.structured()
+        .using("openai", "gpt-4o", answering(output))
+        .with_schema(
+            ObjectSchema("person", "A person", (StringSchema("name", "A name"),), ("name",))
+        )
+        .with_prompt("Who?")
+        .as_structured()
+    )
+
+    assert response.text == '{"name":"Ada"}'
+    assert response.structured == {"name": "Ada"}
+
+
+def test_a_streamed_answer_gives_the_text_of_every_part() -> None:
+    at = {"item_id": "msg_1", "output_index": 0}
+    done = {
+        "status": "completed",
+        "output": [message(*ONE_TWO, id="msg_1")],
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    payloads: list[dict[str, Any]] = [{"type": "response.created", "response": {"model": "m"}}]
+    for index, text in enumerate(("One. ", "Two.")):
+        place = {**at, "content_index": index}
+        payloads.append({"type": "response.output_text.delta", "delta": text, **place})
+        payloads.append({"type": "response.output_text.done", "text": text, **place})
+    payloads.append({"type": "response.completed", "response": done})
+
+    config = {"api_key": "sk-test", "stream_transport": Transport([ev(one) for one in payloads])}
+    events = list(Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi").as_stream())
+
+    texts = [event.delta for event in events if isinstance(event, TextDeltaEvent)]
+    assert "".join(texts) == "One. Two."
+    assert isinstance(events[-1], StreamEndEvent)

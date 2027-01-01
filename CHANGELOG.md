@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- OpenAI Responses: the text of a whole reply holds every text part of the answer, and every message of it. It held only the first part of the last output item, so an answer in several parts was cut short. Messages the model labels as commentary are left out when the reply has a final answer. A structured answer is read from the last message of the answer.
+
 ## 0.13.0 — 2026-12-28
 
 BREAKING CHANGE: a replayed assistant turn's tool calls are now sent even when its stored provider content (Anthropic `content_blocks`, OpenAI Responses `output_items`) lacks them, so an unanswered call now reaches the provider, or is refused with `malformed_tool_call_arguments` when its arguments are not a JSON object and no result answers it. Answer every tool call before continuing a conversation. This also holds for a whole reply that has a tool call and does not end on it, where 0.12.1 said to leave the call without a result.
