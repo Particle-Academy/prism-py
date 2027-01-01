@@ -189,6 +189,7 @@ def test_a_reply_that_ends_with_a_call_the_app_has_to_run_is_refused(kind: str) 
         "local_shell_call",
         "apply_patch_call",
         "a_new_call",
+        "mcp_approval_request",
     ],
 )
 def test_a_call_in_front_of_a_tool_openai_ran_still_has_to_be_run(kind: str) -> None:

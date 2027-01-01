@@ -909,8 +909,10 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
 
 
 def _is_for_the_app(item: Any) -> bool:
-    """Whether an item is a call that OpenAI leaves to the app."""
+    """Whether an item is a call, or a question about one, that OpenAI leaves to the app."""
     kind = data_get(item, "type")
+    if kind == "mcp_approval_request":
+        return True
     return isinstance(kind, str) and kind.endswith("_call") and kind not in _RUN_BY_OPENAI
 
 
