@@ -146,9 +146,9 @@ def item(kind: str, **more: Any) -> dict[str, Any]:
     return {"type": kind, "id": "x_1", "status": "completed", **more}
 
 
-def ending(output: list[Any]) -> str:
+def ending(output: list[Any], **more: Any) -> str:
     try:
-        response = ask(output)
+        response = ask(output, **more)
     except PrismError as error:
         return error.code
     return f"{response.finish_reason.value}: {response.text}"
@@ -196,6 +196,12 @@ def test_a_call_in_front_of_a_tool_openai_ran_still_has_to_be_run(kind: str) -> 
 
     assert ending([call, search]) == "tool_loop_not_supported"
     assert ending([call, message(part("One.")), search]) == "tool_loop_not_supported"
+
+
+def test_a_tool_openai_ran_does_not_finish_a_response_that_failed() -> None:
+    output = [message(part("One.")), item("web_search_call")]
+
+    assert ending(output, status="failed") == "error: One."
 
 
 def test_several_tools_openai_ran_leave_nothing_to_run() -> None:

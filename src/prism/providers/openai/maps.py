@@ -902,6 +902,9 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
         # A call in front of a tool OpenAI ran is still for the app to answer.
         if any(_is_for_the_app(item) for item in data_get(data, "output")):
             return FinishReason.TOOL_CALLS
+        # The tool may have finished in a response that failed.
+        if data_get(data, "status") == "failed":
+            return FinishReason.ERROR
     return reason
 
 
