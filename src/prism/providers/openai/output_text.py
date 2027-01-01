@@ -15,7 +15,7 @@ def output_text(output: Sequence[Any], *, last_message_only: bool = False) -> st
     message when none is labelled as the final answer. Without a message, that
     of the last output item. With ``last_message_only``, that of the last of those
     messages alone: a structured answer (two joined would be no JSON) and a batch
-    result.
+    result. The reference does not read a batch result this way yet (prism 0.157.2).
     """
     messages = [item for item in output if data_get(item, "type") == "message"]
     answers = [item for item in messages if data_get(item, "phase") == "final_answer"]
