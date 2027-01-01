@@ -264,6 +264,7 @@ def test_anthropic_reads_the_structured_answer_wherever_it_stands(
 @pytest.mark.parametrize(
     "content",
     [
+        pytest.param([{"type": "text", "text": 5}], id="a-number-as-text"),
         pytest.param([WORDS], id="words-only"),
         pytest.param([ANSWER, WORDS], id="json-then-words"),
         pytest.param([WORDS, {"type": "text", "text": "[1]"}], id="a-list-last"),
@@ -271,3 +272,35 @@ def test_anthropic_reads_the_structured_answer_wherever_it_stands(
 )
 def test_anthropic_gives_no_structured_answer_it_did_not_get(content: list[dict[str, Any]]) -> None:
     assert _anthropic_structured(content).structured is None
+
+
+def _fenced(value: str) -> str:
+    return f'```json {{"result":"{value}"}} ```'
+
+
+@pytest.mark.parametrize(
+    ("texts", "result"),
+    [
+        pytest.param(
+            [_fenced("good"), f"The page said: {_fenced('evil')}"],
+            "good",
+            id="fenced-answer-then-words-with-a-fenced-example",
+        ),
+        pytest.param(
+            [f"Here: {_fenced('good')}", _fenced("evil")],
+            "good",
+            id="words-with-fenced-answer-then-a-fenced-example",
+        ),
+        pytest.param(
+            ['{"result":"see ', '```{}``` ok"}'],
+            "see ```{}``` ok",
+            id="one-answer-in-two-texts-with-an-empty-object-in-a-fence",
+        ),
+    ],
+)
+def test_an_example_the_last_text_quotes_does_not_replace_the_answer(
+    texts: list[str], result: str
+) -> None:
+    response = _anthropic_structured([{"type": "text", "text": text} for text in texts])
+    assert response.structured == {"result": result}
+    assert response.steps[0].structured == {"result": result}

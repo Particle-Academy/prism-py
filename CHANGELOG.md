@@ -10,7 +10,8 @@ BREAKING CHANGE: On Anthropic, a stored `tool_use` block is sent only when it is
 - OpenAI Responses streams: `text_start` is sent for a message only, and its message id is the one the message's text has. It was also sent for reasoning items and tool calls, and its message id was empty.
 - OpenAI Responses: when the last message of a reply says its phase (`commentary` or `final_answer`), the additional content of the response, its step and its assistant message holds it as `phase`. So does the `stream_end` event of a stream.
 - OpenAI: a rate-limit reset in several parts, for example `1m30s` or `1h2m3.5s`, is read as the time it names. A reset that no date can hold gives none, and the rest of the limit is kept.
-- Anthropic: a structured answer is read from the last text of the reply, and from the whole text when that one holds no JSON object. A reply that says a few words and then gives its JSON in a block of its own is now read.
+- Anthropic: a structured answer is read from the last text of the reply when all of that text is one JSON object, and from the whole text otherwise. A reply that says a few words and then gives its JSON in a block of its own is now read.
+- Anthropic: a text in a reply that is not a string counts as no text. A structured reply that holds nothing else gives no structured answer.
 
 ## 0.13.0 — 2026-12-28
 

@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-__all__ = ["extract_structured"]
+__all__ = ["extract_structured", "parse_object"]
 
 _FENCE = re.compile(r"```(?:json)?\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
 
@@ -29,17 +29,18 @@ def extract_structured(text: str) -> dict[str, Any] | None:
     describes an object, and returning ``[1, 2, 3]`` as "structured" would
     satisfy the annotation and break the first caller to read a key off it.
     """
-    direct = _parse_object(text)
+    direct = parse_object(text)
 
     if direct is not None:
         return direct
 
     fenced = _FENCE.search(text)
 
-    return None if fenced is None else _parse_object(fenced.group(1))
+    return None if fenced is None else parse_object(fenced.group(1))
 
 
-def _parse_object(candidate: str) -> dict[str, Any] | None:
+def parse_object(candidate: str) -> dict[str, Any] | None:
+    """The whole text as one JSON object, or ``None``: no fence is looked for."""
     stripped = candidate.strip()
 
     if not stripped:

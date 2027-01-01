@@ -158,11 +158,10 @@ def _output_text(content: Sequence[Mapping[str, Any]]) -> str:
 
     Anthropic splits a reply across blocks when thinking or tool use interleaves
     with it, so taking ``content[0]`` returns a truncated answer that looks
-    complete.
+    complete. A text that is not a string counts as none.
     """
-    return "".join(
-        data_get(block, "text", "") for block in content if data_get(block, "type") == "text"
-    )
+    texts = (data_get(block, "text", "") for block in content if data_get(block, "type") == "text")
+    return "".join(text for text in texts if isinstance(text, str))
 
 
 def last_text(data: Mapping[str, Any]) -> str:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from prism.structured.extract import extract_structured
+from prism.structured.extract import extract_structured, parse_object
 from prism.structured.response import StructuredResponse
 from prism.structured.step import StructuredStep
 from prism.text.response import Response
@@ -24,13 +24,14 @@ def structured_from_text_response(
 ) -> StructuredResponse:
     """Reuse provider parsing and retain the completed structured conversation.
 
-    ``last_text_of`` names the part of a raw reply the answer is read from first;
-    the whole text is read when that part holds no object.
+    ``last_text_of`` names the part of a raw reply the answer is read from first,
+    and only when all of it is one object: a fenced example it quotes is no
+    answer. Otherwise the whole text is read.
     """
 
     def answer_of(text: str, raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
         if last_text_of is not None and raw is not None:
-            last = extract_structured(last_text_of(raw))
+            last = parse_object(last_text_of(raw))
             if last is not None:
                 return last
         return extract_structured(text)
