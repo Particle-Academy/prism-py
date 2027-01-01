@@ -125,14 +125,19 @@ def test_the_text_of_an_answer(output: list[Any], text: str) -> None:
             [commentary("Let me look."), final("One. ", "Two."), commentary("Done.")],
             id="the final answer without the commentary",
         ),
-        pytest.param([final("One. "), final("Two.")], id="every message of the final answer"),
+        pytest.param(
+            [final("Wait."), final("One. ", "Two.")], id="the last message of the final answer"
+        ),
+        pytest.param(
+            [message(part("Let me look.")), message(*ONE_TWO)],
+            id="the last message when none says its phase",
+        ),
     ],
 )
-def test_the_text_of_a_batch_result_is_read_as_outside_a_batch(output: list[Any]) -> None:
+def test_the_text_of_a_batch_result(output: list[Any]) -> None:
     line = json.dumps({"custom_id": "a", "response": {"body": {"output": output}}})
 
     assert [item.text for item in parse_batch_results(line)] == ["One. Two."]
-    assert ask(output).text == "One. Two."
 
 
 def item(kind: str, **more: Any) -> dict[str, Any]:

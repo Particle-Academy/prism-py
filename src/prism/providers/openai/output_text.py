@@ -13,8 +13,9 @@ def output_text(output: Sequence[Any], *, last_message_only: bool = False) -> st
 
     Every text part, in order, of the messages of the final answer, or of every
     message when none is labelled as the final answer. Without a message, that
-    of the last output item. A structured answer is read from the last of those
-    messages alone: two of them joined would be no JSON.
+    of the last output item. With ``last_message_only``, that of the last of those
+    messages alone: a structured answer (two joined would be no JSON) and a batch
+    result.
     """
     messages = [item for item in output if data_get(item, "type") == "message"]
     answers = [item for item in messages if data_get(item, "phase") == "final_answer"]

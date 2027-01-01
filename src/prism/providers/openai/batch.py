@@ -204,10 +204,12 @@ def parse_batch_result_item(data: dict[str, Any]) -> BatchResultItem:
 def _extract_text(body: dict[str, Any]) -> str:
     """The assistant's text, from either API shape.
 
-    A Responses body is read as the same reply outside a batch is.
+    Of a Responses body, every text part of the last message of the answer: an
+    unlabelled one in front of it may be what the model wrote before it used a
+    tool.
     """
     output = body.get("output")
-    answer = output_text(output) if isinstance(output, list) else ""
+    answer = output_text(output, last_message_only=True) if isinstance(output, list) else ""
     if answer != "":
         return answer
 
