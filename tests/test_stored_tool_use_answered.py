@@ -1,11 +1,9 @@
-"""On Anthropic a stored tool_use no call holds must be answered in its step.
+"""On Anthropic a stored tool_use no call of its turn holds is refused.
 
-A stored tool_use that holds none of its turn's calls is sent as stored only
-when the user turn straight after it answers it by id. One that nothing there
-answers would send a call with no result, so it is refused with
-``unreplayable_stored_content``, sending nothing, streamed or not.
+Answered or not: a result does not make it one of the turn's calls. It is refused
+with ``unreplayable_stored_content``, sending nothing, streamed or not.
 
-Assertions read only the refusal code, the request count and the blocks sent.
+Assertions read only the refusal code and the request count.
 """
 
 from __future__ import annotations
@@ -27,15 +25,6 @@ def tool_use(block_id: str, query: str = "a") -> dict[str, Any]:
 
 def result(block_id: str) -> ToolResult:
     return ToolResult(block_id, "lookup", {}, "ok")
-
-
-def sent_tool_blocks(body: dict[str, Any]) -> list[tuple[str, str]]:
-    out = []
-    for message in body["messages"]:
-        for block in message["content"] if isinstance(message["content"], list) else []:
-            if block.get("type") in ("tool_use", "tool_result"):
-                out.append((block["type"], block.get("id") or block.get("tool_use_id")))
-    return out
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -80,9 +69,7 @@ def test_an_unheld_stored_tool_use_answered_only_in_a_later_turn_is_refused(entr
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
-def test_control_an_unheld_stored_tool_use_answered_in_the_next_user_turn_is_sent(
-    entry: str,
-) -> None:
+def test_an_unheld_stored_tool_use_answered_in_the_next_user_turn_is_refused(entry: str) -> None:
     messages: list[Message] = [
         UserMessage("q"),
         AssistantMessage("", [], {"content_blocks": [THINKING, tool_use("toolu_s")]}),
@@ -90,8 +77,7 @@ def test_control_an_unheld_stored_tool_use_answered_in_the_next_user_turn_is_sen
         UserMessage("e"),
     ]
     outcome = send("anthropic", messages, entry=entry)
-    assert outcome.refused is None and outcome.body is not None
-    assert sent_tool_blocks(outcome.body) == [("tool_use", "toolu_s"), ("tool_result", "toolu_s")]
+    assert (outcome.refused, outcome.requests) == ("unreplayable_stored_content", 0)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -206,29 +192,12 @@ def test_an_answered_unheld_stored_tool_use_whose_input_is_not_an_object_is_refu
     assert (outcome.refused, outcome.requests) == ("unreplayable_stored_content", 0)
 
 
-def _sent_tool_use(body: dict[str, Any]) -> dict[str, Any]:
-    (block,) = [
-        block
-        for message in body["messages"]
-        if isinstance(message["content"], list)
-        for block in message["content"]
-        if block.get("type") == "tool_use"
-    ]
-    return {key: value for key, value in block.items() if key != "cache_control"}
-
-
 @pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize(
     "stored_input", [{}, {"q": "a", "n": [1, {"k": None}]}], ids=["empty", "nested"]
 )
-def test_an_answered_unheld_stored_tool_use_with_an_object_input_is_sent_as_stored(
+def test_an_answered_unheld_stored_tool_use_with_an_object_input_is_refused(
     entry: str, stored_input: dict[str, Any]
 ) -> None:
     outcome = send("anthropic", _answered_unheld(stored_input), entry=entry)
-    assert outcome.refused is None and outcome.body is not None, outcome.refused
-    assert _sent_tool_use(outcome.body) == {
-        "type": "tool_use",
-        "id": "toolu_s",
-        "name": "lookup",
-        "input": stored_input,
-    }
+    assert (outcome.refused, outcome.requests) == ("unreplayable_stored_content", 0)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+BREAKING CHANGE: On Anthropic, a stored `tool_use` block is sent only when it is one of the message's own tool calls. Any other after the last model switch is refused with `unreplayable_stored_content` before anything is sent, also when a tool result answers it: a result does not make it a call your app was given. A conversation whose messages were kept as Prism gave them goes on as before. If your app stored the blocks without the calls, rebuild that assistant message: put the call, with its id, name and arguments, in `tool_calls`, or leave out `additional_content` and remove the result of that call.
+
 - OpenAI Responses: the text of a whole reply holds every text part of the answer, and every message of it. It held only the first part of the last output item, so an answer in several parts was cut short. Messages the model labels as commentary are left out when the reply has a final answer. A structured answer is read from the last message of the answer.
 - OpenAI Responses: the text of a batch result holds every text part of the last message of the answer. It was the first text part of the last message.
 - OpenAI Responses: a whole reply that ends with a tool OpenAI ran itself (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` or `mcp_call`) is a finished answer with the finish reason `stop`. It was refused with `tool_loop_not_supported`. With a call in the same reply that your app has to run (a function call, or a call of any other type, for example `computer_call`) or to approve (`mcp_approval_request`) it still is. In a reply with the status `failed` the finish reason is `error`.
