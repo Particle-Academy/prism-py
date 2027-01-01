@@ -10,6 +10,7 @@ from tests.stream_fakes import Transport, ev
 
 from prism import FinishReason, Prism
 from prism.http import HttpRequest, HttpResponse
+from prism.providers.openai.batch import parse_batch_results
 from prism.schema import ObjectSchema, StringSchema
 from prism.streaming.events import StreamEndEvent, TextDeltaEvent
 
@@ -114,6 +115,24 @@ ONE_TWO = (part("One. "), part("Two."))
 )
 def test_the_text_of_an_answer(output: list[Any], text: str) -> None:
     assert ask(output).text == text
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param([message(*ONE_TWO)], id="every part of the message"),
+        pytest.param(
+            [commentary("Let me look."), final("One. ", "Two."), commentary("Done.")],
+            id="the final answer without the commentary",
+        ),
+        pytest.param([final("One. "), final("Two.")], id="every message of the final answer"),
+    ],
+)
+def test_the_text_of_a_batch_result_is_read_as_outside_a_batch(output: list[Any]) -> None:
+    line = json.dumps({"custom_id": "a", "response": {"body": {"output": output}}})
+
+    assert [item.text for item in parse_batch_results(line)] == ["One. Two."]
+    assert ask(output).text == "One. Two."
 
 
 def test_the_text_beside_a_refusal() -> None:

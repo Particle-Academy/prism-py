@@ -203,28 +203,12 @@ def parse_batch_result_item(data: dict[str, Any]) -> BatchResultItem:
 def _extract_text(body: dict[str, Any]) -> str:
     """The assistant's text, from either API shape.
 
-    Responses output is searched from the END: a turn that used tools has the
-    message last, and taking the first would return whatever preceded the tool
-    call.
+    A Responses body is read as the same reply outside a batch is.
     """
     output = body.get("output")
-    output = output if isinstance(output, list) else []
-
-    for item in reversed(output):
-        if not isinstance(item, dict) or item.get("type") != "message":
-            continue
-
-        content = item.get("content")
-        content = content if isinstance(content, list) else []
-
-        for part in content:
-            if (
-                isinstance(part, dict)
-                and part.get("type") == "output_text"
-                and isinstance(part.get("text"), str)
-            ):
-                text: str = part["text"]
-                return text
+    answer = output_text(output) if isinstance(output, list) else ""
+    if answer != "":
+        return answer
 
     # The chat-completions shape, for a batch submitted against that endpoint.
     choices = body.get("choices")

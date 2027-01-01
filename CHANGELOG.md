@@ -3,6 +3,7 @@
 ## Unreleased
 
 - OpenAI Responses: the text of a whole reply holds every text part of the answer, and every message of it. It held only the first part of the last output item, so an answer in several parts was cut short. Messages the model labels as commentary are left out when the reply has a final answer. A structured answer is read from the last message of the answer.
+- OpenAI Responses: the text of a batch result is read in the same way. It was the first text part of the last message.
 
 ## 0.13.0 — 2026-12-28
 
