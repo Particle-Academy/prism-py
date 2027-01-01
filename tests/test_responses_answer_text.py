@@ -243,23 +243,54 @@ def test_what_a_structured_answer_is_read_from(output: list[Any]) -> None:
     assert response.structured == {"name": "Ada"}
 
 
+def streaming(payloads: list[dict[str, Any]], output: list[Any]) -> list[Any]:
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    done = {"status": "completed", "output": output, "usage": usage}
+    sent = [
+        {"type": "response.created", "response": {"model": "m"}},
+        *payloads,
+        {"type": "response.completed", "response": done},
+    ]
+    config = {"api_key": "sk-test", "stream_transport": Transport([ev(one) for one in sent])}
+    return list(Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi").as_stream())
+
+
 def test_a_streamed_answer_gives_the_text_of_every_part() -> None:
-    at = {"item_id": "msg_1", "output_index": 0}
-    done = {
-        "status": "completed",
-        "output": [message(*ONE_TWO, id="msg_1")],
-        "usage": {"input_tokens": 1, "output_tokens": 1},
-    }
-    payloads: list[dict[str, Any]] = [{"type": "response.created", "response": {"model": "m"}}]
+    payloads = []
     for index, text in enumerate(("One. ", "Two.")):
-        place = {**at, "content_index": index}
+        place = {"item_id": "msg_1", "output_index": 0, "content_index": index}
         payloads.append({"type": "response.output_text.delta", "delta": text, **place})
         payloads.append({"type": "response.output_text.done", "text": text, **place})
-    payloads.append({"type": "response.completed", "response": done})
-
-    config = {"api_key": "sk-test", "stream_transport": Transport([ev(one) for one in payloads])}
-    events = list(Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi").as_stream())
+    events = streaming(payloads, [message(*ONE_TWO, id="msg_1")])
 
     texts = [event.delta for event in events if isinstance(event, TextDeltaEvent)]
     assert "".join(texts) == "One. Two."
     assert isinstance(events[-1], StreamEndEvent)
+
+
+def test_a_stream_starts_a_text_for_a_message_only_under_the_id_its_text_has() -> None:
+    items = [
+        {**REASONING, "status": "completed"},
+        {**item("web_search_call"), "id": "ws_1"},
+        message(part("One."), id="msg_1"),
+        {**item("function_call", **CALL), "id": "fc_1"},
+    ]
+    payloads: list[dict[str, Any]] = []
+    for index, one in enumerate(items):
+        payloads.append({"type": "response.output_item.added", "output_index": index, "item": one})
+        if one["type"] == "message":
+            place = {"item_id": "msg_1", "output_index": index, "content_index": 0}
+            payloads.append({"type": "response.output_text.delta", "delta": "One.", **place})
+        payloads.append({"type": "response.output_item.done", "output_index": index, "item": one})
+
+    got = [
+        (event.type().value, getattr(event, "message_id", None))
+        for event in streaming(payloads, items)
+    ]
+    assert got == [
+        ("stream_start", None),
+        ("text_start", "msg_1"),
+        ("text_delta", "msg_1"),
+        ("tool_call", "fc_1"),
+        ("stream_end", None),
+    ]

@@ -60,8 +60,11 @@ def map_stream_event(
         return StreamStartEvent(model=model)
 
     if kind == "response.output_item.added":
-        message_id = _str(payload.get("item_id")) or _str(payload.get("id"))
-        return TextStartEvent(message_id=message_id)
+        # Only a message holds text: a reasoning item or a call starts none.
+        item = payload.get("item")
+        if not isinstance(item, dict) or item.get("type") != "message":
+            return None
+        return TextStartEvent(message_id=_str(item.get("id")) or _str(payload.get("item_id")))
 
     if kind == "response.output_text.delta":
         return TextDeltaEvent(
