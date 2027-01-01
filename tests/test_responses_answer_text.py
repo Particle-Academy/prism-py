@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from tests.stream_fakes import Transport, ev
 
-from prism import FinishReason, Prism
+from prism import FinishReason, Prism, PrismError
 from prism.http import HttpRequest, HttpResponse
 from prism.providers.openai.batch import parse_batch_results
 from prism.schema import ObjectSchema, StringSchema
@@ -133,6 +133,50 @@ def test_the_text_of_a_batch_result_is_read_as_outside_a_batch(output: list[Any]
 
     assert [item.text for item in parse_batch_results(line)] == ["One. Two."]
     assert ask(output).text == "One. Two."
+
+
+def item(kind: str, **more: Any) -> dict[str, Any]:
+    return {"type": kind, "id": "x_1", "status": "completed", **more}
+
+
+def ending(output: list[Any]) -> str:
+    try:
+        response = ask(output)
+    except PrismError as error:
+        return error.code
+    return f"{response.finish_reason.value}: {response.text}"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "web_search_call",
+        "file_search_call",
+        "code_interpreter_call",
+        "image_generation_call",
+        "mcp_call",
+    ],
+)
+def test_a_reply_that_ends_with_a_tool_openai_ran_is_finished(kind: str) -> None:
+    assert ending([message(part("One.")), item(kind)]) == "stop: One."
+    assert ending([item(kind)]) == "stop: "
+
+
+CALL = {"call_id": "call_1", "name": "lookup", "arguments": "{}"}
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["function_call", "computer_call", "custom_tool_call", "local_shell_call", "a_new_call"],
+)
+def test_a_reply_that_ends_with_a_call_the_app_has_to_run_is_refused(kind: str) -> None:
+    assert ending([message(part("One.")), item(kind, **CALL)]) == "tool_loop_not_supported"
+
+
+def test_a_function_call_in_front_of_a_tool_openai_ran_still_has_to_be_run() -> None:
+    output = [item("function_call", **CALL), {**item("web_search_call"), "id": "ws_1"}]
+
+    assert ending(output) == "tool_loop_not_supported"
 
 
 def test_the_text_beside_a_refusal() -> None:

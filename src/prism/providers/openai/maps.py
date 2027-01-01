@@ -839,6 +839,16 @@ def map_tool_choice(tool_choice: str | ToolChoice | None) -> str | dict[str, Any
 # ---------------------------------------------------------------------------
 
 
+#: The tools OpenAI runs itself: behind such a call nothing is left to run.
+_RUN_BY_OPENAI = (
+    "web_search_call",
+    "file_search_call",
+    "code_interpreter_call",
+    "image_generation_call",
+    "mcp_call",
+)
+
+
 def resolve_finish_reason(status: str, item_type: str | None = None) -> FinishReason:
     """Map an output item's status and type onto a finish reason."""
     if status in ("incomplete", "length"):
@@ -848,7 +858,7 @@ def resolve_finish_reason(status: str, item_type: str | None = None) -> FinishRe
     if status == "completed":
         if item_type == "function_call":
             return FinishReason.TOOL_CALLS
-        if item_type == "message":
+        if item_type == "message" or item_type in _RUN_BY_OPENAI:
             return FinishReason.STOP
         return (
             FinishReason.TOOL_CALLS
@@ -886,10 +896,13 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
     if data_get(data, "status") != "failed" and refusal_of(data_get(data, "output")) is not None:
         return FinishReason.REFUSAL
 
-    return resolve_finish_reason(
-        data_get(data, "output.{last}.status", ""),
-        data_get(data, "output.{last}.type", ""),
-    )
+    item_type = data_get(data, "output.{last}.type", "")
+    reason = resolve_finish_reason(data_get(data, "output.{last}.status", ""), item_type)
+    # A function call in front of a tool OpenAI ran is still to be answered.
+    if reason is FinishReason.STOP and item_type in _RUN_BY_OPENAI:
+        if function_calls_of(data_get(data, "output")):
+            return FinishReason.TOOL_CALLS
+    return reason
 
 
 def refuse_unclear_item(item: Any) -> None:
