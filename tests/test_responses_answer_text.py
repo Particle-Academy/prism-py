@@ -349,3 +349,22 @@ def test_the_phase_is_sent_back_with_each_message_in_the_next_turn_and_only_ther
 
     assert body["input"][1:-1] == ALL_PHASES
     assert "phase" not in body
+
+
+def test_a_streamed_refusal_keeps_the_phase_at_the_end_of_the_stream() -> None:
+    refusal = {"type": "refusal", "refusal": "No."}
+    output = [commentary("One."), message(refusal, id="msg_2", phase="final_answer")]
+    at = {"item_id": "msg_2", "output_index": 1, "content_index": 0}
+    sent = [
+        {"type": "response.output_text.delta", "item_id": "msg_1", "delta": "One."},
+        {"type": "response.refusal.delta", "delta": "No.", **at},
+        {"type": "response.refusal.done", "refusal": "No.", **at},
+        {"type": "response.completed", "response": {"status": "completed", "output": output}},
+    ]
+    config = {"api_key": "sk-test", "stream_transport": Transport([ev(one) for one in sent])}
+    request = Prism.text().using("openai", "gpt-4o", config).with_prompt("Hi")
+    end = list(request.as_stream())[-1]
+
+    assert isinstance(end, StreamEndEvent)
+    assert end.finish_reason is FinishReason.REFUSAL
+    assert end.additional_content == {"phase": "final_answer", "refusal": "No."}

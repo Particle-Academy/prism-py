@@ -371,7 +371,10 @@ class OpenAI(Provider):
                             event = replace(
                                 event,
                                 finish_reason=FinishReason.REFUSAL,
-                                additional_content={"refusal": "".join(refusal.values())},
+                                additional_content={
+                                    **event.additional_content,
+                                    "refusal": "".join(refusal.values()),
+                                },
                             )
                         response = parsed.get("response") or {}
                         output = data_get(response, "output")
