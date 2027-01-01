@@ -19,6 +19,7 @@ from prism.batch.batch_job import (
 )
 from prism.batch.request import BatchRequestItem, ListBatchesRequest
 from prism.errors import PrismError
+from prism.providers.openai.output_text import output_text
 from prism.providers.openai.request_body import build_request_body
 from prism.value_objects.usage import Usage
 
