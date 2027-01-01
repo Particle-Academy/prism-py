@@ -12,6 +12,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import pytest
+
 from prism import HttpRequest, HttpResponse, Prism, canonical
 from prism.providers.anthropic.rate_limits import parse_rate_limits as anthropic_limits
 from prism.providers.mistral.rate_limits import parse_rate_limits as mistral_limits
@@ -237,10 +239,8 @@ def test_a_zero_reset_is_no_known_reset_rather_than_reset_now() -> None:
     assert limits[0].resets_at is None
 
 
-def test_a_compound_duration_is_not_matched_by_either_reference_or_by_this_port() -> None:
-    # OpenAI really does send `1m30s`. Both references anchor the pattern at both
-    # ends and report no reset; this port agrees rather than quietly becoming the
-    # only language that understands it.
+def test_a_compound_duration_is_read_as_a_reset_ninety_seconds_from_now() -> None:
+    # OpenAI really does send `1m30s`.
     limits = openai_limits(
         {
             "x-ratelimit-limit-tokens": "1",
@@ -250,7 +250,52 @@ def test_a_compound_duration_is_not_matched_by_either_reference_or_by_this_port(
         now=NOW,
     )
 
-    assert limits[0].resets_at is None
+    assert limits[0].resets_at == NOW + timedelta(seconds=90)
+
+
+def _openai_reset(value: str) -> datetime | None:
+    (limit,) = openai_limits(
+        {
+            "x-ratelimit-limit-tokens": "1",
+            "x-ratelimit-remaining-tokens": "0",
+            "x-ratelimit-reset-tokens": value,
+        },
+        now=NOW,
+    )
+    return limit.resets_at
+
+
+@pytest.mark.parametrize(
+    ("reset", "milliseconds"),
+    [
+        ("1m30s", 90_000),
+        ("6m0s", 360_000),
+        ("1h2m3.5s", 3_723_500),
+        ("20ms", 20),
+        ("1.6s", 1_600),
+    ],
+)
+def test_an_openai_reset_is_read_in_as_many_parts_as_the_service_sends(
+    reset: str, milliseconds: int
+) -> None:
+    assert _openai_reset(reset) == NOW + timedelta(milliseconds=milliseconds)
+
+
+@pytest.mark.parametrize(
+    "reset",
+    ["", "0", "30", "s", "1m30", "1m 30s", "-1s", "1m30s!", "1m30s\n", "1,5s", "1.s"],
+)
+def test_an_openai_reset_that_is_no_duration_costs_the_reset_and_not_the_bucket(
+    reset: str,
+) -> None:
+    assert _openai_reset(reset) is None
+
+
+@pytest.mark.parametrize(
+    "reset", ["\u0661s", "9" * 400 + "h", "9" * 5000 + "h"], ids=["arabic", "400", "5000"]
+)
+def test_an_openai_reset_no_date_can_hold_costs_the_reset_and_not_the_bucket(reset: str) -> None:
+    assert _openai_reset(reset) is None
 
 
 def test_an_openai_bucket_needs_both_halves_or_it_is_not_reported() -> None:

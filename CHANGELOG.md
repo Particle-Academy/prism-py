@@ -9,6 +9,8 @@ BREAKING CHANGE: On Anthropic, a stored `tool_use` block is sent only when it is
 - OpenAI Responses: a whole reply that ends with a tool OpenAI ran itself (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` or `mcp_call`) is a finished answer with the finish reason `stop`. It was refused with `tool_loop_not_supported`. With a call in the same reply that your app has to run (a function call, or a call of any other type, for example `computer_call`) or to approve (`mcp_approval_request`) it still is. In a reply with the status `failed` the finish reason is `error`.
 - OpenAI Responses streams: `text_start` is sent for a message only, and its message id is the one the message's text has. It was also sent for reasoning items and tool calls, and its message id was empty.
 - OpenAI Responses: when the last message of a reply says its phase (`commentary` or `final_answer`), the additional content of the response, its step and its assistant message holds it as `phase`. So does the `stream_end` event of a stream.
+- OpenAI: a rate-limit reset in several parts, for example `1m30s` or `1h2m3.5s`, is read as the time it names. A reset that no date can hold gives none, and the rest of the limit is kept.
+- Anthropic: a structured answer is read from the last text of the reply, and from the whole text when that one holds no JSON object. A reply that says a few words and then gives its JSON in a block of its own is now read.
 
 ## 0.13.0 — 2026-12-28
 
