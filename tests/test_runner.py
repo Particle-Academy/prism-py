@@ -73,7 +73,8 @@ def test_stream_trace_json_survives_ascii_stdout() -> None:
         "0.1.24": 21,
         # 0.1.25..0.1.53 add or change security-corpus rows, value-object-roundtrip
         # rows and probe declarations; 0.1.54 adds openai-text-response and
-        # structured-response rows. anthropic-text-stream is unchanged.
+        # structured-response rows; 0.1.56 changes rpl-0008 and text-errors rows.
+        # anthropic-text-stream is unchanged.
         "0.1.25": 21,
         "0.1.26": 21,
         "0.1.27": 21,
@@ -96,6 +97,8 @@ def test_stream_trace_json_survives_ascii_stdout() -> None:
         "0.1.44": 21,
         "0.1.53": 21,
         "0.1.54": 21,
+        "0.1.55": 21,
+        "0.1.56": 21,
     }.get(document["corpus_version"])
     assert all(row["status"] == "pass" for row in document["results"])
     trace = json.loads(document["results"][0]["trace_comparison"]["actual"])
