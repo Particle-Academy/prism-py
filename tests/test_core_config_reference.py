@@ -1,4 +1,4 @@
-"""Independent expected values checked against normally installed PHP 0.146.0."""
+"""Independent expected values checked against a normally installed PHP prism."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from prism import Prism, PrismError
 from prism.fim.request import FimRequest
 from prism.http import HttpRequest, HttpResponse
 from prism.providers.anthropic.provider import Anthropic
@@ -26,6 +27,14 @@ PROPERTIES = {
     "betaFeatures": "beta_features",
     "apiFormat": "api_format",
 }
+
+
+#: PHP refuses an empty address when the provider is set up; the provider
+#: class of this port keeps it and a request through Prism is refused, so nothing is sent either way. Those rows
+#: are checked against this port's own recorded value.
+PHP_REFUSES_THE_URL = [
+    entry for entry in FIXTURE["cases"] if entry["result"]["php"].get("error") == "PrismUrlRefused"
+]
 
 
 class Capture:
@@ -57,7 +66,8 @@ def test_installed_php_configuration(
 
     monkeypatch.setattr("socket.getaddrinfo", refuse_network)
     monkeypatch.setattr("socket.socket.connect", refuse_network)
-    row = {**entry["given"], "expected": entry["result"]["php"]}
+    language = "py" if entry in PHP_REFUSES_THE_URL else "php"
+    row = {**entry["given"], "expected": entry["result"][language]}
     for name in FIXTURE["environment_names"]:
         monkeypatch.delenv(name, raising=False)
     for name, value in row.get("env", {}).items():
@@ -126,6 +136,19 @@ def test_installed_php_configuration(
     )
     assert len(capture.calls) == 1
     assert json.loads(capture.calls[0].body or b"{}").get("thinking") == row["expected"]["thinking"]
+
+
+def test_a_request_with_the_empty_address_php_refuses_at_setup_is_refused_and_not_sent() -> None:
+    assert [entry["id"] for entry in PHP_REFUSES_THE_URL] == ["cfg-0011", "cfg-0035", "cfg-0065"]
+    for entry in PHP_REFUSES_THE_URL:
+        capture = Capture()
+        config = {"api_key": "synthetic", "url": "", "transport": capture}
+        with pytest.raises(PrismError) as refusal:
+            Prism.text().using(entry["given"]["provider"], "fixture", config).with_prompt(
+                "q"
+            ).as_text()
+        assert refusal.value.code == "scheme_not_allowed"
+        assert capture.calls == []
 
 
 def test_explicit_null_beta_does_not_consume_legacy(monkeypatch: pytest.MonkeyPatch) -> None:

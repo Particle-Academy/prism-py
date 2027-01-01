@@ -9,6 +9,7 @@ a bucket name from a field name without already knowing the field names.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -20,13 +21,13 @@ __all__ = ["BUCKETS", "parse_rate_limits"]
 
 BUCKETS = ("requests", "tokens")
 
-#: ``6ms``, ``30s``, ``5m``, ``1h``. Anchored at both ends, so OpenAI's compound
-#: form (``1m30s``) does NOT match and is reported as no known reset. That is
-#: what both references do, and it is a gap both of them have rather than a
-#: choice this port made — recorded in the ``provider-rate-limits`` suite.
-_DURATION = re.compile(r"^(\d+)(ms|s|m|h)$")
+#: One or more parts: ``20ms``, ``30s``, ``1m30s``, ``1h2m3.5s``. ASCII digits
+#: only, and the whole value: anything else is reported as no known reset.
+_DURATION = re.compile(r"(?:[0-9]+(?:[.][0-9]+)?(?:ms|h|m|s))+")
+_PART = re.compile(r"([0-9]+(?:[.][0-9]+)?)(ms|h|m|s)")
 
-_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+#: Milliseconds.
+_UNITS = {"ms": 1, "s": 1_000, "m": 60_000, "h": 3_600_000}
 
 
 def parse_rate_limits(
@@ -70,16 +71,17 @@ def parse_rate_limits(
 def _resets_at(value: str | None, now: datetime) -> datetime | None:
     """A duration from now, or ``None`` when the header says nothing usable.
 
-    ``"0"`` is treated as absent rather than as "resets immediately", matching
-    the reference: a zero-second reset would have a caller retry straight back
-    into the same limit.
+    ``"0"`` has no unit and is treated as absent rather than as "resets
+    immediately", matching the reference: a zero-second reset would have a
+    caller retry straight back into the same limit. A time no date can hold is
+    no known reset either: a header never costs the caller the response.
     """
-    if value is None or value in ("", "0"):
+    if value is None or _DURATION.fullmatch(value) is None:
         return None
 
-    match = _DURATION.match(value)
+    milliseconds = sum(float(number) * _UNITS[unit] for number, unit in _PART.findall(value))
 
-    if match is None:
+    try:
+        return now + timedelta(milliseconds=math.floor(milliseconds + 0.5))
+    except (OverflowError, ValueError):
         return None
-
-    return now + timedelta(seconds=int(match.group(1)) * _UNITS[match.group(2)])

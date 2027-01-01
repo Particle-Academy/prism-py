@@ -158,11 +158,26 @@ def _output_text(content: Sequence[Mapping[str, Any]]) -> str:
 
     Anthropic splits a reply across blocks when thinking or tool use interleaves
     with it, so taking ``content[0]`` returns a truncated answer that looks
-    complete.
+    complete. A text that is not a string counts as none.
     """
-    return "".join(
-        data_get(block, "text", "") for block in content if data_get(block, "type") == "text"
-    )
+    texts = (data_get(block, "text", "") for block in content if data_get(block, "type") == "text")
+    return "".join(text for text in texts if isinstance(text, str))
+
+
+def last_text(data: Mapping[str, Any]) -> str:
+    """The last text block of a reply: a structured answer is read from it first.
+
+    Claude can write words around a tool the provider ran, in blocks of their
+    own, so the JSON is in the last one. It can also write the JSON in several
+    blocks, with thinking between them; then only all of them together are it.
+    """
+    content = data.get("content")
+    texts = [
+        block.get("text")
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, Mapping) and block.get("type") == "text"
+    ]
+    return texts[-1] if texts and isinstance(texts[-1], str) else ""
 
 
 def _thinking(content: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

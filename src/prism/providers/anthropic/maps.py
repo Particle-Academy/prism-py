@@ -148,7 +148,8 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
     # Every tool_use sent with input {} in place of input that could not be
     # sent, keyed by the block's identity, with the call it stands in for.
     stand_ins: dict[int, tuple[dict[str, Any], ToolCall]] = {}
-    unheld: list[tuple[dict[str, Any], bool]] = []
+    # Whether any turn stores a tool_use that none of its own calls holds.
+    unheld = False
 
     for index, message in enumerate(replayable_messages(messages)):
         if isinstance(message, SystemMessage):
@@ -176,7 +177,7 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
         elif isinstance(message, AssistantMessage):
             source = messages[index]
             sources = source.tool_calls if isinstance(source, AssistantMessage) else []
-            _append_assistant(message, items, sources, stand_ins, unheld)
+            unheld = _append_assistant(message, items, sources, stand_ins) or unheld
         elif isinstance(message, ToolResultMessage):
             _append_tool_results(message, items)
         else:
@@ -186,7 +187,10 @@ def map_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
     # A result that answers no call of its step is refused before a call
     # whose arguments could not be parsed: that refusal is the last.
     _refuse_results_outside_their_step(items)
-    _refuse_unanswered_unheld_tool_uses(items, unheld)
+    # A stored tool_use must be one of its turn's calls: an answer does not make
+    # it one, since the app never got that call.
+    if unheld:
+        raise PrismError.unreplayable_stored_content()
     _refuse_unanswered_stand_ins(items, stand_ins)
     _refuse_results_answering_no_earlier_call(items)
     _refuse_provider_run_inputs_not_objects(items)
@@ -283,35 +287,6 @@ def _refuse_provider_run_inputs_not_objects(items: Sequence[Mapping[str, Any]]) 
                 raise PrismError.malformed_tool_call_arguments(
                     name if isinstance(name, str) else ""
                 )
-
-
-def _refuse_unanswered_unheld_tool_uses(
-    items: Sequence[Mapping[str, Any]], unheld: Sequence[tuple[Mapping[str, Any], bool]]
-) -> None:
-    """A stored tool_use that holds none of its turn's calls must be answered.
-
-    It is sent as stored only when its stored input is an object and the user
-    turn straight after it answers it by id; otherwise it would send a call
-    with no result, or with input the model never gave.
-
-    :raises PrismError: ``unreplayable_stored_content``
-    """
-    position = _position_of_each_block(items) if unheld else {}
-    answered = {
-        (at, other["tool_use_id"])
-        for at, item in enumerate(items if unheld else [])
-        if item.get("role") == "user"
-        for other in _blocks_of(item)
-        if other.get("type") == "tool_result" and isinstance(other.get("tool_use_id"), str)
-    }
-    for block, as_stored in unheld:
-        # Sent only as it was stored: input that is not an object would go as
-        # input the model never gave.
-        if not as_stored:
-            raise PrismError.unreplayable_stored_content()
-        at = position.get(id(block))
-        if at is None or (at + 1, block["id"]) not in answered:
-            raise PrismError.unreplayable_stored_content()
 
 
 def _refuse_results_outside_their_step(items: Sequence[Mapping[str, Any]]) -> None:
@@ -569,8 +544,9 @@ def _append_assistant(
     items: list[dict[str, Any]],
     sources: Sequence[ToolCall],
     stand_ins: dict[int, tuple[dict[str, Any], ToolCall]],
-    unheld: list[tuple[dict[str, Any], bool]],
-) -> None:
+) -> bool:
+    """Add the turn. True when it stores a tool_use that none of its calls holds."""
+
     def stand_in(block: dict[str, Any], at: int) -> None:
         # The call as given, before an answered call's unusable arguments were
         # replaced by none.
@@ -586,11 +562,8 @@ def _append_assistant(
         if any(could_hold_a_call(block) for block in stored):
             raise PrismError.unreplayable_stored_content()
         content: list[dict[str, Any]] = []
-        # Whether each tool_use goes exactly as stored: its input an object.
-        as_stored: dict[int, bool] = {}
         for block in stored:
             sent = _replayable_tool_use(block)
-            as_stored[id(sent)] = sent is block and isinstance(block.get("input"), Mapping)
             if sent is not block:
                 name = block.get("name")
                 stand_ins[id(sent)] = (
@@ -636,10 +609,9 @@ def _append_assistant(
             }
             stand_in(appended, at)
             content.append(appended)
-        unheld.extend((block, as_stored.get(id(block), False)) for block in unclaimed.values())
         if content:
             items.append({"role": "assistant", "content": content})
-        return
+        return bool(unclaimed)
     content = []
     thinking = message.additional_content.get("thinking")
     signature = message.additional_content.get("thinking_signature")
@@ -687,6 +659,7 @@ def _append_assistant(
     # rejects an empty content array.
     if content:
         items.append({"role": "assistant", "content": content})
+    return False
 
 
 def _append_tool_results(message: ToolResultMessage, items: list[dict[str, Any]]) -> None:

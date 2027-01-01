@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from prism.structured.extract import extract_structured
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from prism.structured.extract import extract_structured, parse_object
 from prism.structured.response import StructuredResponse
 from prism.structured.step import StructuredStep
 from prism.text.response import Response
@@ -17,8 +20,22 @@ def structured_from_text_response(
     native_output_format: bool = False,
     parsed_step: bool = False,
     assistant_additional_content: bool = True,
+    last_text_of: Callable[[Mapping[str, Any]], str] | None = None,
 ) -> StructuredResponse:
-    """Reuse provider parsing and retain the completed structured conversation."""
+    """Reuse provider parsing and retain the completed structured conversation.
+
+    ``last_text_of`` names the part of a raw reply the answer is read from first,
+    and only when all of it is one object: a fenced example it quotes is no
+    answer. Otherwise the whole text is read.
+    """
+
+    def answer_of(text: str, raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if last_text_of is not None and raw is not None:
+            last = parse_object(last_text_of(raw))
+            if last is not None:
+                return last
+        return extract_structured(text)
+
     steps = []
     for original in response.steps:
         step = StructuredStep.from_step(original)
@@ -33,12 +50,12 @@ def structured_from_text_response(
         if native_output_format:
             step.text = ""
         if native_output_format or parsed_step:
-            step.structured = extract_structured(original.text) or {}
+            step.structured = answer_of(original.text, original.raw) or {}
         steps.append(step)
     return StructuredResponse(
         steps=tuple(steps),
         text="" if native_output_format else response.text,
-        structured=extract_structured(response.text),
+        structured=answer_of(response.text, response.raw),
         finish_reason=response.finish_reason,
         usage=response.usage,
         meta=response.meta,

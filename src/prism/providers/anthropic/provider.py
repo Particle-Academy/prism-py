@@ -20,7 +20,7 @@ from prism.http import (
 )
 from prism.providers.anthropic.rate_limits import parse_rate_limits
 from prism.providers.anthropic.request_body import build_request_body, build_structured_body
-from prism.providers.anthropic.response import parse_text_response
+from prism.providers.anthropic.response import last_text, parse_text_response
 from prism.providers.anthropic.stream_events import AnthropicStreamMapper
 from prism.providers.base import Provider
 from prism.providers.config import (
@@ -193,6 +193,7 @@ class Anthropic(Provider):
         return structured_from_text_response(
             self._send(request, build_structured_body(request, self.default_thinking_budget)),
             native_output_format=True,
+            last_text_of=last_text,
         )
 
     # -- internals ---------------------------------------------------------

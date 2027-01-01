@@ -618,7 +618,7 @@
             "id": "prl-0012",
             "title": "the compound duration OpenAI really sends",
             "since": "0.1.0",
-            "notes": "ADVERSARIAL toward the corpus itself rather than toward an implementation: 1m30s is a form the service emits and NEITHER reference matches, because both anchor the pattern at both ends. The row records agreement on a gap, which is the case a cross-language corpus is blind to by construction and has to be written deliberately.",
+            "notes": "ADVERSARIAL: 1m30s is a form the service emits, and a reader that accepts one number with one unit loses it without an error. All three read it as 90 seconds after the response.",
             "given": {
                 "provider": "openai",
                 "now": 1787656500,
@@ -636,7 +636,7 @@
                             "name": "tokens",
                             "limit": 200000,
                             "remaining": 1000,
-                            "resets_at": null
+                            "resets_at": "2026-08-25T11:16:30+00:00"
                         }
                     ]
                 },
@@ -647,7 +647,7 @@
                             "name": "tokens",
                             "limit": 200000,
                             "remaining": 1000,
-                            "resets_at": null
+                            "resets_at": "2026-08-25T11:16:30+00:00"
                         }
                     ]
                 },
@@ -658,7 +658,7 @@
                             "name": "tokens",
                             "limit": 200000,
                             "remaining": 1000,
-                            "resets_at": null
+                            "resets_at": "2026-08-25T11:16:30+00:00"
                         }
                     ]
                 }

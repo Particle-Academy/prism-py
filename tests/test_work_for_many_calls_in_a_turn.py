@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from tests.replay_wire import ROUTES
+from tests.replay_wire import ROUTES, send
 from tests.reply_fakes import Server, chat_chunk, fragment
 from tests.test_request_build_work import lines_run, lines_to_send
 
@@ -120,8 +120,18 @@ def test_calls_stored_in_another_order(route: str) -> None:
     assert_grows_with(lambda size: lines_to_send(route, stored_in_another_order(route, size)), 200)
 
 
-def test_calls_only_the_stored_content_holds() -> None:
-    assert_grows_with(lambda size: lines_to_send("anthropic", only_stored("anthropic", size)), 200)
+def lines_to_refuse(route: str, messages: list[Any]) -> int:
+    def work() -> None:
+        outcome = send(route, messages)
+        assert (outcome.refused, outcome.requests) == ("unreplayable_stored_content", 0)
+
+    return lines_run(work)
+
+
+def test_calls_only_the_stored_content_holds_up_to_their_refusal() -> None:
+    assert_grows_with(
+        lambda size: lines_to_refuse("anthropic", only_stored("anthropic", size)), 200
+    )
 
 
 def test_calls_stored_after_a_change_of_model() -> None:

@@ -298,7 +298,7 @@
             "id": "cfg-0011",
             "title": "anthropic.url.explicit-empty",
             "since": "0.1.19",
-            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic.",
+            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic. PHP refuses an empty address when the provider is set up. TypeScript and Python keep it and refuse before sending, so nothing leaves in any language.",
             "given": {
                 "kind": "config",
                 "provider": "anthropic",
@@ -312,7 +312,7 @@
             },
             "result": {
                 "php": {
-                    "value": ""
+                    "error": "PrismUrlRefused"
                 },
                 "ts": {
                     "value": ""
@@ -321,7 +321,7 @@
                     "value": ""
                 }
             },
-            "agrees": true
+            "agrees": false
         },
         {
             "id": "cfg-0012",
@@ -962,7 +962,7 @@
             "id": "cfg-0035",
             "title": "openai.url.explicit-empty",
             "since": "0.1.19",
-            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic.",
+            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic. PHP refuses an empty address when the provider is set up. TypeScript and Python keep it and refuse before sending, so nothing leaves in any language.",
             "given": {
                 "kind": "config",
                 "provider": "openai",
@@ -976,7 +976,7 @@
             },
             "result": {
                 "php": {
-                    "value": ""
+                    "error": "PrismUrlRefused"
                 },
                 "ts": {
                     "value": ""
@@ -985,7 +985,7 @@
                     "value": ""
                 }
             },
-            "agrees": true
+            "agrees": false
         },
         {
             "id": "cfg-0036",
@@ -1792,7 +1792,7 @@
             "id": "cfg-0065",
             "title": "mistral.url.explicit-empty",
             "since": "0.1.19",
-            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic.",
+            "notes": "Presence, explicit null and empty strings are observed through the native provider constructor/manager. Environment values are synthetic. PHP refuses an empty address when the provider is set up. TypeScript and Python keep it and refuse before sending, so nothing leaves in any language.",
             "given": {
                 "kind": "config",
                 "provider": "mistral",
@@ -1806,7 +1806,7 @@
             },
             "result": {
                 "php": {
-                    "value": ""
+                    "error": "PrismUrlRefused"
                 },
                 "ts": {
                     "value": ""
@@ -1815,7 +1815,7 @@
                     "value": ""
                 }
             },
-            "agrees": true
+            "agrees": false
         },
         {
             "id": "cfg-0066",

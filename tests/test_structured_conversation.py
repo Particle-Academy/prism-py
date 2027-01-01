@@ -218,3 +218,89 @@ def test_openai_structured_replay_and_text_reasoning_summary() -> None:
         .as_text()
     )
     assert text.additional_content["reasoningSummaries"] == ["Separate reasoning summary."]
+
+
+WORDS = {"type": "text", "text": "I looked it up. Here is the result."}
+ANSWER = {"type": "text", "text": JSON_TEXT}
+SEARCH = {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}
+FOUND = {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}
+
+
+def _anthropic_structured(content: list[dict[str, Any]]) -> Any:
+    recorder = Recorder({**FIXTURES["anthropic"], "content": content})
+    return structured_pending("anthropic", "claude-sonnet-5-5", recorder).as_structured()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([WORDS, ANSWER], id="words-then-json"),
+        pytest.param([WORDS, SEARCH, FOUND, ANSWER], id="words-provider-tool-json"),
+        pytest.param([{"type": "text", "text": '{"query":"q"}'}, ANSWER], id="other-json-first"),
+        pytest.param(
+            [
+                {"type": "text", "text": '{"result":'},
+                {"type": "thinking", "thinking": "t", "signature": "s"},
+                {"type": "text", "text": '"h\u00e9llo"}'},
+            ],
+            id="json-in-two-blocks",
+        ),
+        pytest.param(
+            [WORDS, {"type": "text", "text": f"```json\n{JSON_TEXT}\n```"}], id="fenced-after-words"
+        ),
+    ],
+)
+def test_anthropic_reads_the_structured_answer_wherever_it_stands(
+    content: list[dict[str, Any]],
+) -> None:
+    response = _anthropic_structured(content)
+    assert response.structured == {"result": "h\u00e9llo"}
+    assert response.steps[0].structured == {"result": "h\u00e9llo"}
+    # The conversation keeps every word of the reply.
+    said = "".join(block.get("text", "") for block in content)
+    assert response.steps[0].messages[-1].content == said
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([{"type": "text", "text": 5}], id="a-number-as-text"),
+        pytest.param([WORDS], id="words-only"),
+        pytest.param([ANSWER, WORDS], id="json-then-words"),
+        pytest.param([WORDS, {"type": "text", "text": "[1]"}], id="a-list-last"),
+    ],
+)
+def test_anthropic_gives_no_structured_answer_it_did_not_get(content: list[dict[str, Any]]) -> None:
+    assert _anthropic_structured(content).structured is None
+
+
+def _fenced(value: str) -> str:
+    return f'```json {{"result":"{value}"}} ```'
+
+
+@pytest.mark.parametrize(
+    ("texts", "result"),
+    [
+        pytest.param(
+            [_fenced("good"), f"The page said: {_fenced('evil')}"],
+            "good",
+            id="fenced-answer-then-words-with-a-fenced-example",
+        ),
+        pytest.param(
+            [f"Here: {_fenced('good')}", _fenced("evil")],
+            "good",
+            id="words-with-fenced-answer-then-a-fenced-example",
+        ),
+        pytest.param(
+            ['{"result":"see ', '```{}``` ok"}'],
+            "see ```{}``` ok",
+            id="one-answer-in-two-texts-with-an-empty-object-in-a-fence",
+        ),
+    ],
+)
+def test_an_example_the_last_text_quotes_does_not_replace_the_answer(
+    texts: list[str], result: str
+) -> None:
+    response = _anthropic_structured([{"type": "text", "text": text} for text in texts])
+    assert response.structured == {"result": result}
+    assert response.steps[0].structured == {"result": result}
