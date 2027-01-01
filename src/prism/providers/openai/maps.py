@@ -898,11 +898,17 @@ def map_finish_reason(data: Mapping[str, Any]) -> FinishReason:
 
     item_type = data_get(data, "output.{last}.type", "")
     reason = resolve_finish_reason(data_get(data, "output.{last}.status", ""), item_type)
-    # A function call in front of a tool OpenAI ran is still to be answered.
     if reason is FinishReason.STOP and item_type in _RUN_BY_OPENAI:
-        if function_calls_of(data_get(data, "output")):
+        # A call in front of a tool OpenAI ran is still for the app to answer.
+        if any(_is_for_the_app(item) for item in data_get(data, "output")):
             return FinishReason.TOOL_CALLS
     return reason
+
+
+def _is_for_the_app(item: Any) -> bool:
+    """Whether an item is a call that OpenAI leaves to the app."""
+    kind = data_get(item, "type")
+    return isinstance(kind, str) and kind.endswith("_call") and kind not in _RUN_BY_OPENAI
 
 
 def refuse_unclear_item(item: Any) -> None:

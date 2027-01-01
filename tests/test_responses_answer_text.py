@@ -180,10 +180,26 @@ def test_a_reply_that_ends_with_a_call_the_app_has_to_run_is_refused(kind: str) 
     assert ending([message(part("One.")), item(kind, **CALL)]) == "tool_loop_not_supported"
 
 
-def test_a_function_call_in_front_of_a_tool_openai_ran_still_has_to_be_run() -> None:
-    output = [item("function_call", **CALL), {**item("web_search_call"), "id": "ws_1"}]
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "function_call",
+        "computer_call",
+        "custom_tool_call",
+        "local_shell_call",
+        "apply_patch_call",
+        "a_new_call",
+    ],
+)
+def test_a_call_in_front_of_a_tool_openai_ran_still_has_to_be_run(kind: str) -> None:
+    call, search = item(kind, **CALL), {**item("web_search_call"), "id": "ws_1"}
 
-    assert ending(output) == "tool_loop_not_supported"
+    assert ending([call, search]) == "tool_loop_not_supported"
+    assert ending([call, message(part("One.")), search]) == "tool_loop_not_supported"
+
+
+def test_several_tools_openai_ran_leave_nothing_to_run() -> None:
+    assert ending([item("mcp_call"), {**item("web_search_call"), "id": "ws_1"}]) == "stop: "
 
 
 def test_the_text_beside_a_refusal() -> None:
