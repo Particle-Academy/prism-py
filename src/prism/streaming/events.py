@@ -172,7 +172,8 @@ class StreamEndEvent(StreamEvent):
     # not real, and must not be read as zero cost.
     usage_missing: bool = False
     # What the provider sent beside the text: ``refusal``, the words of a
-    # refusal. Serialised as fields of the event.
+    # refusal, and ``phase``, that of the last message. Serialised as fields of
+    # the event.
     additional_content: dict[str, Any] = field(default_factory=dict)
 
     def type(self) -> StreamEventType:

@@ -18,6 +18,7 @@ from prism.providers.openai.maps import (
     refuse_unclear_item,
     reply_is_finished,
 )
+from prism.providers.openai.output_text import output_text, phase_of
 from prism.providers.openai.replay import response_replay_items
 from prism.providers.openai.request_body import build_input
 from prism.providers.replay_guards import (
@@ -116,16 +117,11 @@ def _build_step(
 ) -> Step:
     output: list[Mapping[str, Any]] = list(data_get(data, "output", []) or [])
 
-    # The LAST output item holds the answer. On a reasoning model the earlier
-    # items are the thinking, and on an empty output there is no item at all —
-    # which is a response the provider is entitled to send.
-    text = data_get(data, "output.{last}.content.0.text")
-
     # At the token limit the last call may be cut off, also in a reply called completed.
     at_the_limit = data_get(data, "incomplete_details.reason") == "max_output_tokens"
 
     return Step(
-        text="" if text is None else text,
+        text=output_text(output, last_message_only=structured),
         finish_reason=finish_reason,
         tool_calls=map_tool_calls(calls, FinishReason.LENGTH if at_the_limit else finish_reason),
         tool_results=[],
@@ -171,13 +167,13 @@ def _build_additional_content(
     if structured:
         return where_not_null(
             {
-                "refusal": refusal_of(output),
                 "output_items": response_replay_items(output) or None,
+                "phase": phase_of(output),
+                "refusal": refusal_of(output),
             }
         )
     return where_not_null(
         {
-            "refusal": refusal_of(output),
             "searchQueries": _web_search_actions(output, "search", "query") or None,
             "openPageUrls": _web_search_actions(output, "open_page", "url") or None,
             "findInPagePatterns": _web_search_actions(output, "find_in_page", "pattern") or None,
@@ -185,6 +181,8 @@ def _build_additional_content(
             "generatedImages": _generated_images(output) or None,
             "imageGenerationCalls": _image_generation_calls(output) or None,
             "output_items": response_replay_items(output) or None,
+            "phase": phase_of(output),
+            "refusal": refusal_of(output),
         }
     )
 

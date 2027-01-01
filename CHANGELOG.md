@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- OpenAI Responses: the text of a whole reply holds every text part of the answer, and every message of it. It held only the first part of the last output item, so an answer in several parts was cut short. Messages the model labels as commentary are left out when the reply has a final answer. A structured answer is read from the last message of the answer.
+- OpenAI Responses: the text of a batch result holds every text part of the last message of the answer. It was the first text part of the last message.
+- OpenAI Responses: a whole reply that ends with a tool OpenAI ran itself (`web_search_call`, `file_search_call`, `code_interpreter_call`, `image_generation_call` or `mcp_call`) is a finished answer with the finish reason `stop`. It was refused with `tool_loop_not_supported`. With a call in the same reply that your app has to run (a function call, or a call of any other type, for example `computer_call`) or to approve (`mcp_approval_request`) it still is. In a reply with the status `failed` the finish reason is `error`.
+- OpenAI Responses streams: `text_start` is sent for a message only, and its message id is the one the message's text has. It was also sent for reasoning items and tool calls, and its message id was empty.
+- OpenAI Responses: when the last message of a reply says its phase (`commentary` or `final_answer`), the additional content of the response, its step and its assistant message holds it as `phase`. So does the `stream_end` event of a stream.
+
 ## 0.13.0 — 2026-12-28
 
 BREAKING CHANGE: a replayed assistant turn's tool calls are now sent even when its stored provider content (Anthropic `content_blocks`, OpenAI Responses `output_items`) lacks them, so an unanswered call now reaches the provider, or is refused with `malformed_tool_call_arguments` when its arguments are not a JSON object and no result answers it. Answer every tool call before continuing a conversation. This also holds for a whole reply that has a tool call and does not end on it, where 0.12.1 said to leave the call without a result.
