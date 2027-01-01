@@ -134,6 +134,19 @@ def test_the_text_of_a_response_that_a_filter_cut_off() -> None:
     assert response.finish_reason is FinishReason.CONTENT_FILTER
 
 
+def test_two_messages_and_half_a_call_that_a_filter_cut_off_give_both_texts_and_no_call() -> None:
+    half = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup"}
+    response = ask(
+        [message(part("first")), message(part("ok")), {**half, "arguments": '{"q":'}],
+        status="incomplete",
+        incomplete_details={"reason": "content_filter"},
+    )
+
+    assert response.text == "firstok"
+    assert response.tool_calls == []
+    assert response.finish_reason is FinishReason.CONTENT_FILTER
+
+
 @pytest.mark.parametrize(
     "output",
     [
